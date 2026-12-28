@@ -1,0 +1,134 @@
+namespace triblood.rpc
+
+pub struct AbiError {
+    reason: str,
+}
+
+/// First 4 bytes of keccak256 of a function signature such as "transfer(address,uint256)".
+pub fn selector(signature: str) -> [u8; 4] {
+    let h: [u8; 32] = std.crypto.keccak256(signature)
+    [h[0], h[1], h[2], h[3]]
+}
+
+/// ABI-encode a uint64 as a 32-byte big-endian word.
+pub fn encode_u64(value: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..8u64 {
+        out[24u64 + i] = ((value >> (8u64 * (7u64 - i))) & 0xFFu64).to_u8()
+    }
+    out
+}
+
+/// ABI-encode a uint256 as a 32-byte big-endian word.
+pub fn encode_u256(value: [u64; 4]) -> [u8; 32] {
+    triblood.crypto.to_bytes_be(value)
+}
+
+/// ABI-encode an address as a left-padded 32-byte word.
+pub fn encode_address(addr: [u8; 20]) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..20u64 {
+        out[12u64 + i] = addr[i]
+    }
+    out
+}
+
+fn read_word(data: [u8], at: u64) -> [u8; 32] fails { AbiError } {
+    if at > data.len() {
+        fail AbiError { reason: "ABI data too short" }
+    }
+    if data.len() - at < 32u64 {
+        fail AbiError { reason: "ABI data too short" }
+    }
+    let w: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 {
+        w[i] = data[at + i]
+    }
+    w
+}
+
+fn word_to_u64(w: [u8; 32]) -> u64 fails { AbiError } {
+    for i in 0..24u64 {
+        if w[i] != 0u8 {
+            fail AbiError { reason: "ABI word overflows u64" }
+        }
+    }
+    let v: u64 = 0u64
+    for i in 0..8u64 {
+        v = (v << 8u64) | w[24u64 + i].to_u64()
+    }
+    v
+}
+
+
+/// ABI-encode a dynamic string (offset word, length word, padded data).
+pub fn encode_string(value: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let offset: [u8; 32] = encode_u64(32u64)
+    for i in 0..32u64 {
+        out.push(offset[i])
+    }
+    let n: u64 = value.len
+    let len_word: [u8; 32] = encode_u64(n)
+    for i in 0..32u64 {
+        out.push(len_word[i])
+    }
+    for i in 0..n {
+        out.push(value.byte(i))
+    }
+    let rem: u64 = n % 32u64
+    if rem != 0u64 {
+        let pad: u64 = 32u64 - rem
+        for i in 0..pad {
+            out.push(0u8)
+        }
+    }
+    out
+}
+
+/// Decode a 32-byte uint256 word at byte offset `at`.
+pub fn decode_u256(data: [u8], at: u64) -> [u64; 4] fails { AbiError } {
+    let w: [u8; 32] = read_word(data, at)?
+    triblood.crypto.from_bytes_be(w)
+}
+
+/// Decode a 32-byte uint word into a u64, failing if it does not fit.
+pub fn decode_u64(data: [u8], at: u64) -> u64 fails { AbiError } {
+    let w: [u8; 32] = read_word(data, at)?
+    word_to_u64(w)?
+}
+
+/// Decode a 32-byte uint word into a u8, failing if it does not fit.
+pub fn decode_u8(data: [u8], at: u64) -> u8 fails { AbiError } {
+    let v: u64 = decode_u64(data, at)?
+    if v > 255u64 {
+        fail AbiError { reason: "ABI word overflows u8" }
+    }
+    v.to_u8()
+}
+
+/// Decode a dynamic ABI string whose head word is at `head_at`.
+/// Offsets are absolute from the start of the ABI return data, per the ABI spec.
+pub fn decode_string_at(data: [u8], head_at: u64) -> str fails { AbiError, std.Malformed } {
+    let off_word: [u8; 32] = read_word(data, head_at)?
+    let offset: u64 = word_to_u64(off_word)?
+    if offset < head_at + 32u64 {
+        fail AbiError { reason: "ABI string offset overlaps head" }
+    }
+    let len_word: [u8; 32] = read_word(data, offset)?
+    let length: u64 = word_to_u64(len_word)?
+    let start: u64 = offset + 32u64
+    if length > data.len() - start {
+        fail AbiError { reason: "ABI string out of range" }
+    }
+    let bytes: Vec<u8> = []
+    for i in 0..length {
+        bytes.push(data[start + i])
+    }
+    std.text.from_utf8(bytes)?
+}
+
+/// Decode a dynamic ABI string that is the first (and only) return value.
+pub fn decode_string(data: [u8]) -> str fails { AbiError, std.Malformed } {
+    decode_string_at(data, 0u64)?
+}

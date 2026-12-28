@@ -1,0 +1,134 @@
+namespace triblood.rpc
+
+pub struct RpcError {
+    message: str,
+}
+
+@derive(std.Json)
+struct RpcErrBody {
+    code: i64 = 0,
+    message: str = "",
+}
+
+@derive(std.Json)
+struct RpcEnvelope {
+    result: Option<str> = .None,
+    error: Option<RpcErrBody> = .None,
+}
+
+fn valid_method(m: str) -> bool {
+    if m.len == 0u64 {
+        return false
+    }
+    for i in 0..m.len {
+        let c: u8 = m.byte(i)
+        let letter: bool = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+        let digit: bool = c >= 48u8 && c <= 57u8
+        let punct: bool = c == 95u8 || c == 46u8 || c == 45u8
+        if !letter && !digit && !punct {
+            return false
+        }
+    }
+    true
+}
+
+fn parse_envelope(text: str) -> str fails { RpcError, std.json.Bad } {
+    let env: RpcEnvelope = std.json.decode<RpcEnvelope>(text)?
+    match env.error {
+        .Some(err_body) => {
+            if err_body.code != 0i64 || err_body.message != "" {
+                let msg: str = err_body.message
+                if msg == "" {
+                    msg = "RPC error code ${err_body.code}"
+                }
+                fail RpcError { message: msg }
+            }
+        },
+        .None => {},
+    }
+    match env.result {
+        .Some(result) => result,
+        .None => fail RpcError { message: "missing result" },
+    }
+}
+
+fn post_json(url: str, body: str) -> str needs { http.Client } fails { http.ClientError, http.InvalidHeader, RpcError } {
+    let req = http.ClientRequest.post(url)
+        .with_header("Content-Type", "application/json")?
+        .with_text_body(body)
+    let resp = http.Client.execute(req)?
+    if resp.status != 200u16 {
+        fail RpcError { message: "HTTP status ${resp.status}" }
+    }
+    resp.text()?
+}
+
+/// Perform a JSON-RPC request and return the raw "result" string.
+/// `params_json` must be a valid JSON array supplied by the caller.
+pub fn request(url: str, method: str, params_json: str) -> str
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad }
+{
+    if !valid_method(method) {
+        fail RpcError { message: "invalid RPC method name" }
+    }
+    let body: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"${method}\",\"params\":${params_json}}"
+    let text: str = post_json(url, body)?
+    parse_envelope(text)?
+}
+
+pub fn block_number(url: str) -> u64
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let result: str = request(url, "eth_blockNumber", "[]")?
+    parse_u64(result)?
+}
+
+pub fn chain_id(url: str) -> u64
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let result: str = request(url, "eth_chainId", "[]")?
+    parse_u64(result)?
+}
+
+pub fn gas_price(url: str) -> [u64; 4]
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let result: str = request(url, "eth_gasPrice", "[]")?
+    parse_u256(result)?
+}
+
+pub fn get_balance(url: str, address: [u8; 20]) -> [u64; 4]
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let addr_hex: str = to_hex_prefixed(address)
+    let params: str = "[\"${addr_hex}\",\"latest\"]"
+    let result: str = request(url, "eth_getBalance", params)?
+    parse_u256(result)?
+}
+
+pub fn get_transaction_count(url: str, address: [u8; 20]) -> u64
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let addr_hex: str = to_hex_prefixed(address)
+    let params: str = "[\"${addr_hex}\",\"latest\"]"
+    let result: str = request(url, "eth_getTransactionCount", params)?
+    parse_u64(result)?
+}
+
+/// Execute a read-only contract call (eth_call) and return the raw ABI bytes.
+pub fn call(url: str, to: [u8; 20], data: [u8]) -> Vec<u8>
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let to_hex_s: str = to_hex_prefixed(to)
+    let data_hex: str = to_hex_prefixed(data)
+    let params: str = "[{\"to\":\"${to_hex_s}\",\"data\":\"${data_hex}\"},\"latest\"]"
+    let result: str = request(url, "eth_call", params)?
+    parse_bytes(result)?
+}

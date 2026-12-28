@@ -1,0 +1,143 @@
+namespace triblood.rpc
+
+pub struct InvalidHex {
+    at: u64,
+}
+
+priv fn hex_prefix_len(s: str) -> u64 {
+    if s.len >= 2u64 && s.byte(0u64) == 48u8 && (s.byte(1u64) == 120u8 || s.byte(1u64) == 88u8) {
+        2u64
+    } else {
+        0u64
+    }
+}
+
+priv fn hex_nibble(c: u8, at: u64) -> u8 fails { InvalidHex } {
+    if c >= 48u8 && c <= 57u8 { return c - 48u8 }
+    if c >= 97u8 && c <= 102u8 { return c - 87u8 }
+    if c >= 65u8 && c <= 70u8 { return c - 55u8 }
+    fail InvalidHex { at: at }
+}
+
+/// Parse a hex quantity ("0x1a", "0x0", or "1a") into a u64.
+pub fn parse_u64(s: str) -> u64 fails { InvalidHex } {
+    let start: u64 = hex_prefix_len(s)
+    if start >= s.len {
+        fail InvalidHex { at: start }
+    }
+    let v: u64 = 0u64
+    for i in start..s.len {
+        let d: u64 = hex_nibble(s.byte(i), i)?.to_u64()
+        if v > 0x0FFFFFFFFFFFFFFFu64 {
+            fail InvalidHex { at: i }
+        }
+        v = (v << 4u64) | d
+    }
+    v
+}
+
+/// Parse a hex quantity of at most 256 bits into little-endian u64 limbs.
+pub fn parse_u256(s: str) -> [u64; 4] fails { InvalidHex } {
+    let start: u64 = hex_prefix_len(s)
+    if start >= s.len {
+        fail InvalidHex { at: start }
+    }
+    let limbs: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    for i in start..s.len {
+        let d: u64 = hex_nibble(s.byte(i), i)?.to_u64()
+        if (limbs[3] >> 60u64) != 0u64 {
+            fail InvalidHex { at: i }
+        }
+        limbs[3] = (limbs[3] << 4u64) | (limbs[2] >> 60u64)
+        limbs[2] = (limbs[2] << 4u64) | (limbs[1] >> 60u64)
+        limbs[1] = (limbs[1] << 4u64) | (limbs[0] >> 60u64)
+        limbs[0] = (limbs[0] << 4u64) | d
+    }
+    limbs
+}
+
+/// Parse an even-length hex string ("0x..." or plain) into bytes.
+pub fn parse_bytes(s: str) -> Vec<u8> fails { InvalidHex } {
+    let start: u64 = hex_prefix_len(s)
+    let n: u64 = s.len - start
+    if n % 2u64 != 0u64 {
+        fail InvalidHex { at: start }
+    }
+    let out: Vec<u8> = []
+    let pairs: u64 = n / 2u64
+    for k in 0..pairs {
+        let idx: u64 = start + k * 2u64
+        let hi: u8 = hex_nibble(s.byte(idx), idx)?
+        let lo: u8 = hex_nibble(s.byte(idx + 1u64), idx + 1u64)?
+        out.push((hi << 4u8) | lo)
+    }
+    out
+}
+
+/// Parse a 20-byte address hex string.
+pub fn parse_address(s: str) -> [u8; 20] fails { InvalidHex } {
+    let start: u64 = hex_prefix_len(s)
+    if s.len - start != 40u64 {
+        fail InvalidHex { at: start }
+    }
+    let out: [u8; 20] = [0u8; 20]
+    for i in 0..20u64 {
+        let idx: u64 = start + i * 2u64
+        let hi: u8 = hex_nibble(s.byte(idx), idx)?
+        let lo: u8 = hex_nibble(s.byte(idx + 1u64), idx + 1u64)?
+        out[i] = (hi << 4u8) | lo
+    }
+    out
+}
+
+priv fn hex_letter(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 87u8 + n }
+}
+
+/// Lowercase hex encoding, no prefix.
+pub fn to_hex(bytes: [u8]) -> str {
+    let out: str = ""
+    for i in 0..bytes.len() {
+        let b: u8 = bytes[i]
+        out.push_byte(hex_letter(b >> 4u8))
+        out.push_byte(hex_letter(b & 0x0Fu8))
+    }
+    out
+}
+
+/// Lowercase hex encoding with a "0x" prefix.
+pub fn to_hex_prefixed(bytes: [u8]) -> str {
+    let out: str = "0x"
+    out.push(to_hex(bytes))
+    out
+}
+
+/// Minimal hex quantity ("0x..." with no leading zeros) for a 256-bit value.
+pub fn u256_to_hex(value: [u64; 4]) -> str {
+    let bytes: [u8; 32] = triblood.crypto.to_bytes_be(value)
+    let start: u64 = 32u64
+    for i in 0..32u64 {
+        if bytes[i] != 0u8 {
+            start = i
+            break
+        }
+    }
+    if start == 32u64 {
+        return "0x0"
+    }
+    let out: str = "0x"
+    let first: u8 = bytes[start]
+    if first < 16u8 {
+        out.push_byte(hex_letter(first))
+    } else {
+        out.push_byte(hex_letter(first >> 4u8))
+        out.push_byte(hex_letter(first & 0x0Fu8))
+    }
+    let rest_start: u64 = start + 1u64
+    for i in rest_start..32u64 {
+        let b: u8 = bytes[i]
+        out.push_byte(hex_letter(b >> 4u8))
+        out.push_byte(hex_letter(b & 0x0Fu8))
+    }
+    out
+}

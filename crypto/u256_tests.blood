@@ -1,0 +1,92 @@
+namespace triblood.crypto
+
+fn vec_a() -> [u64; 4] {
+    [0x8899aabbccddeeffu64, 0x0011223344556677u64, 0xfedcba9876543210u64, 0x0123456789abcdefu64]
+}
+
+fn vec_b() -> [u64; 4] {
+    [0x0011223344556677u64, 0x8899aabbccddeeffu64, 0x0123456789abcdefu64, 0xfedcba9876543210u64]
+}
+
+test "add and carry detection" {
+    let (sum, carry) = add(vec_a(), vec_b())
+    assert !carry
+    assert eq(sum, [0x88aaccef11335576u64, 0x88aaccef11335576u64, 0xffffffffffffffffu64, 0xffffffffffffffffu64])
+    let max: [u64; 4] = [0xffffffffffffffffu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64]
+    let (s2, c2) = add(max, one())
+    assert c2
+    assert is_zero(s2)
+    assert eq(add_mod(max, one()), [0x1000003D1u64, 0u64, 0u64, 0u64])
+    // (P-1) + 1 = 0 mod P
+    let pm1: [u64; 4] = [0xfffffffefffffc2eu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64]
+    assert is_zero(add_mod(pm1, one()))
+    // (P-1) + (P-1) = P-2 mod P, exercising the carry fold path
+    let pminus2: [u64; 4] = [0xfffffffefffffc2du64, 0xffffffffffffffffu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64]
+    assert eq(add_mod(pm1, pm1), pminus2)
+}
+
+test "sub and borrow detection" {
+    let (d, borrow) = sub(vec_a(), vec_b())
+    assert borrow
+    let (rev, borrow2) = sub(vec_b(), vec_a())
+    assert !borrow2
+    let (back, borrow3) = sub(vec_b(), rev)
+    assert !borrow3
+    assert eq(back, vec_a())
+}
+
+test "mul_wide matches reference" {
+    let prod: [u64; 8] = mul_wide(vec_a(), vec_b())
+    let want: [u64; 8] = [
+        0x751ea4e5bf0eb289u64, 0xe5b958a171a71fbau64, 0xbd55cd45e1c30bdeu64, 0xf0b8f9d56de55df9u64,
+        0x3187032e91b5215du64, 0xbd60c34b5f65c4e3u64, 0x1ff2e48e8a71de69u64, 0x0121fa00ad77d743u64
+    ]
+    for i in 0..8u64 {
+        assert prod[i] == want[i]
+    }
+}
+
+test "reduce and mul_mod match reference" {
+    let want: [u64; 4] = [0x0c38e50625fe338bu64, 0x0368702bb69289f9u64, 0x35c1efadfbb5a0b6u64, 0xf0dbedae9434c9b5u64]
+    assert eq(reduce(mul_wide(vec_a(), vec_b())), want)
+    assert eq(mul_mod(vec_a(), vec_b()), want)
+}
+
+test "add_mod and sub_mod match reference" {
+    let want_sum: [u64; 4] = [0x88aaccef11335576u64, 0x88aaccef11335576u64, 0xffffffffffffffffu64, 0xffffffffffffffffu64]
+    assert eq(add_mod(vec_a(), vec_b()), want_sum)
+    let want_diff: [u64; 4] = [0x88888887888884b7u64, 0x7777777777777778u64, 0xfdb97530eca86420u64, 0x02468acf13579bdfu64]
+    assert eq(sub_mod(vec_a(), vec_b()), want_diff)
+}
+
+test "pow_mod and inv_mod match reference" {
+    let ten: [u64; 4] = [10u64, 0u64, 0u64, 0u64]
+    let seven: [u64; 4] = [7u64, 0u64, 0u64, 0u64]
+    assert eq(pow_mod(seven, ten), [0x10d63af1u64, 0u64, 0u64, 0u64])
+    let want_inv2: [u64; 4] = [0xffffffff7ffffe18u64, 0xffffffffffffffffu64, 0xffffffffffffffffu64, 0x7fffffffffffffffu64]
+    assert eq(inv_mod([2u64, 0u64, 0u64, 0u64]), want_inv2)
+    let want_inv3: [u64; 4] = [0xaaaaaaa9fffffd75u64, 0xaaaaaaaaaaaaaaaau64, 0xaaaaaaaaaaaaaaaau64, 0xaaaaaaaaaaaaaaaau64]
+    assert eq(inv_mod([3u64, 0u64, 0u64, 0u64]), want_inv3)
+    // a * inv(a) = 1
+    let a: [u64; 4] = vec_a()
+    assert eq(mul_mod(a, inv_mod(a)), one())
+}
+
+test "bytes conversion round trips" {
+    let bytes: [u8; 32] = [
+        0x01u8, 0x23u8, 0x45u8, 0x67u8, 0x89u8, 0xabu8, 0xcdu8, 0xefu8,
+        0xfeu8, 0xdcu8, 0xbau8, 0x98u8, 0x76u8, 0x54u8, 0x32u8, 0x10u8,
+        0x00u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8,
+        0x88u8, 0x99u8, 0xaau8, 0xbbu8, 0xccu8, 0xddu8, 0xeeu8, 0xffu8,
+    ]
+    let a: [u64; 4] = from_bytes_be(bytes)
+    assert eq(a, vec_a())
+    let back: [u8; 32] = to_bytes_be(a)
+    for i in 0..32u64 {
+        assert back[i] == bytes[i]
+    }
+    // one: little value
+    let one_be: [u8; 32] = to_bytes_be(one())
+    assert one_be[31] == 1u8 && one_be[0] == 0u8
+    assert eq(from_bytes_be(one_be), one())
+}

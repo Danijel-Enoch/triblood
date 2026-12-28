@@ -1,0 +1,74 @@
+namespace triblood.rpc
+
+test "parse_envelope accepts result with null error" {
+    let r: str = parse_envelope("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0x10\",\"error\":null}")?
+    assert r == "0x10"
+}
+
+test "parse_envelope accepts result without error field" {
+    let r: str = parse_envelope("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0xabc\"}")?
+    assert r == "0xabc"
+}
+
+test "parse_envelope surfaces RPC error message" {
+    let failed: u64 = try {
+        let _ = parse_envelope("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}")?
+        0
+    } catch {
+        RpcError { message: msg } => {
+            assert msg == "method not found"
+            1
+        },
+        _ => ?,
+    }
+    assert failed == 1
+}
+
+test "parse_envelope rejects missing result and empty error" {
+    let m1: u64 = try {
+        let _ = parse_envelope("{\"jsonrpc\":\"2.0\",\"id\":1}")?
+        0
+    } catch {
+        RpcError { .. } => 1,
+        _ => ?,
+    }
+    assert m1 == 1
+    let m2: u64 = try {
+        let _ = parse_envelope("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"\"}}")?
+        0
+    } catch {
+        RpcError { message: msg } => {
+            assert msg == "RPC error code -32000"
+            1
+        },
+        _ => ?,
+    }
+    assert m2 == 1
+}
+
+test "parse_envelope rejects null result and malformed json" {
+    let m1: u64 = try {
+        let _ = parse_envelope("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":null,\"error\":null}")?
+        0
+    } catch {
+        RpcError { .. } => 1,
+        _ => ?,
+    }
+    assert m1 == 1
+    let m2: u64 = try {
+        let _ = parse_envelope("not json")?
+        0
+    } catch {
+        std.json.Bad { .. } => 1,
+        _ => ?,
+    }
+    assert m2 == 1
+}
+
+test "valid_method accepts known methods and rejects injection" {
+    assert valid_method("eth_getBalance")
+    assert valid_method("eth_call")
+    assert !valid_method("")
+    assert !valid_method("eth_call\"inject")
+    assert !valid_method("eth call")
+}

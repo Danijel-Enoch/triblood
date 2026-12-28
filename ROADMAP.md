@@ -2,92 +2,98 @@
 
 A detailed plan for implementing a full viem/ethers.js rewrite in Blood language.
 
-## Phase 1: Core Infrastructure ✅ (Current State)
+## Phase 1: Core Infrastructure ✅ (Completed)
 
 ### Completed
 - [x] Package scaffolding with `blood new triblood`
-- [x] Basic types: `Address { raw: [u8; 20] }`, `BlockNumber { raw: u64 }`, `Hash { raw: [u8; 32] }`
-- [x] `main()` function with `std.sys.Stdio` effects
-- [x] Test framework with `blood test`
-- [x] `blood run` output: `0x19500000`
-- [x] JSON-RPC function scaffolding: `json_rpc()`, `params_to_json()`, `escape_json_string()`
-- [x] Hex utilities: `u64_from_hex()`, `hex_char_to_val()`, `strip_0x()`, `string_of_u64()`
+- [x] `package.blood` with `http` dependency (Blood std packages) and capability grants; `package.lock` locks `http`, `html`, `schedule`, `tls`, `tls.io`
+- [x] Addresses, hashes and 256-bit amounts represented as plain arrays (`[u8; 20]`, `[u8; 32]`, `[u64; 4]`) across the modules
+- [x] `main()` entry point with `std.sys.Stdio` effects (`main.blood` demo: derives an address from a private key and queries Ethereum mainnet over the public RPC endpoint)
+- [x] Test framework with `blood test` (offline unit tests + live mainnet tests)
+- [x] Hex utilities in `rpc/hex.blood` (`parse_u64`, `parse_u256`, `parse_bytes`, `parse_address`, `to_hex`, `to_hex_prefixed`, `u256_to_hex`)
 - [x] `INSTALL.md` and `README.md` documentation
-- [x] GitHub repository: `Danijel-Enoch/triblood`
+- [x] GitHub repository: `Danijel-Enoch/triblood` (branch `main`)
 
-### Remaining
+### Foundations (Completed)
 - [x] Basic type-checked package structure
 - [x] Blood syntax mastery (effects `needs`/`fails`, `test` blocks, struct patterns)
 
 ---
 
-## Phase 2: secp256k1 Cryptography
+## Phase 2: secp256k1 Cryptography (Address Derivation Done; Signing Pending)
 
 ### Tasks
-1. **Implement secp256k1 elliptic curve operations**
-   - Point addition and scalar multiplication
-   - Private key to public key derivation
-   - Public key to Ethereum address derivation (keccak-256 of last 20 bytes)
+1. **[x] Implement secp256k1 elliptic curve operations (pure Blood)**
+   - [x] Point addition and scalar multiplication (`crypto/secp256k1.blood`: Jacobian `JPoint`, `point_double`, `point_add`, `scalar_mul`, `to_affine`, `is_on_curve`; n·G = infinity verified)
+   - [x] Private key to public key derivation (`public_key_point`, `public_key_bytes`, `is_valid_scalar`, `InvalidPrivateKey`)
+   - [x] Public key to Ethereum address derivation (keccak-256 via `std.crypto.keccak256` of 64-byte `x || y`, last 20 bytes: `address_from_public_key`, `address_from_private`)
+   - [x] Field arithmetic in `crypto/u256.blood` (4 little-endian `u64` limbs, add/sub with carry/borrow, wide multiply, reduction modulo P, modular add/sub/mul/pow/inv, big-endian bytes; wrapping ops avoid overflow traps)
+   - [x] Reference vectors for G, 2G, 3G, 5G, 0xdeadbeef·G and known private-key → address vectors; offline unit tests (`crypto/u256_tests.blood`, `crypto/secp256k1_tests.blood`)
 
 2. **Integration**
-   - Add C FFI for libsecp256k1 or pure-Blood implementation
-   - Create `fn private_key_to_address(priv_key: []u8) -> Address`
-   - Create `fn sign_transaction(priv_key: []u8, tx: Transaction) -> Signature`
-   - Create `fn recover_signature(msg: Hash, sig: Signature) -> Address`
+   - [x] Pure-Blood implementation (no C FFI / libsecp256k1 needed for curve ops)
+   - [x] Address derivation: `address_from_private(priv_key: [u8; 32]) -> [u8; 20]`
+   - [ ] ECDSA signing: `sign_transaction(priv_key, tx) -> Signature` (not implemented yet)
+   - [ ] Signature recovery / verification: `recover_signature`, `verify_signature` (not implemented yet)
 
-2. **Deliverables**
-   - `crypto/secp256k1.blood` with all curve operations
-   - `fn derive_address(priv_key: PrivateKey) -> Address`
-   - `fn verify_signature(msg: Hash, sig: Signature, addr: Address) -> bool`
-   - Unit tests for all crypto operations
+3. **Deliverables**
+   - [x] `crypto/secp256k1.blood` with curve operations and address derivation
+   - [x] Unit tests for crypto operations (offline vectors)
+   - [ ] `fn verify_signature(msg: Hash, sig: Signature, addr: Address) -> bool` (pending signing/recovery)
+   - [ ] ECDSA signing and recovery (pending)
 
 ### Technical Details
-- Blood supports `extern C` for C library integration
-- Alternatively, implement modular arithmetic in Blood (slow but pure)
-- Use `bind.Pack` for binary serialization
-- `keccak256` function needed (Ethereum hash, not standard SHA3)
+- Modular arithmetic is implemented in pure Blood using wrapping `u64` ops and 64x64→128 bit multiplies; reduction uses 2^256 ≡ K = 2^32 + 977 (mod P) folding
+- Point arithmetic uses Jacobian coordinates (`dbl-2009-l`, `add-2007-bl` with doubling/negation handling on H == 0)
+- `keccak256` comes from `std.crypto.keccak256`
+- Signing (ECDSA) and signature recovery still need to be added on top of these primitives
 
 ---
 
-## Phase 3: JSON-RPC HTTP Provider
+## Phase 3: JSON-RPC HTTP Provider (Read-Only Done; Hardening Pending)
 
 ### Tasks
 1. **HTTP Client Implementation**
-   - Replace `std.sys.Process.run` with proper HTTP client
-   - Support connection pooling (keep-alive)
-   - Handle timeouts and retries
-   - Support multiple providers (Infura, Alchemy, QuickNode)
+   - [x] Use the native `http` package (`http.ClientRequest` / `http.Client.execute`) with capability grants in `package.blood`; no `curl` / `std.sys.Process` calls
+   - [ ] Support connection pooling (keep-alive)
+   - [ ] Handle timeouts and retries
+   - [ ] Support multiple providers (Infura, Alchemy, QuickNode)
 
 2. **JSON-RPC Methods** (JSON-RPC 2.0 over HTTPS)
-   - `eth_blockNumber` ✅ (stubbed)
-   - `eth_getBalance` ✅ (stubbed)
-   - `eth_getBlockByNumber` - block data by number or "latest"/"pending"/"finalized"
-   - `eth_getTransactionByHash` - get transaction data
-   - `eth_getTransactionCount` - get nonce for address
-   - `eth_call` - simulate transaction execution
-   - `eth_sendTransaction` - broadcast signed tx
-   - `eth_estimateGas` - estimate gas limit
-   - `eth_gasPrice` - current gas price
-   - `eth_getLogs` - get past events
-   - `eth_getTransactionReceipt` - get tx receipt
+   - [x] `eth_blockNumber` (`block_number`)
+   - [x] `eth_chainId` (`chain_id`)
+   - [x] `eth_gasPrice` (`gas_price`)
+   - [x] `eth_getBalance` (`get_balance`)
+   - [x] `eth_getTransactionCount` (`get_transaction_count`)
+   - [x] `eth_call` (`call`, returns raw ABI bytes)
+   - [x] Generic `request(url, method, params_json)`
+   - [ ] `eth_getBlockByNumber` - block data by number or "latest"/"pending"/"finalized"
+   - [ ] `eth_getTransactionByHash` - get transaction data
+   - [ ] `eth_sendTransaction` - broadcast signed tx
+   - [ ] `eth_estimateGas` - estimate gas limit
+   - [ ] `eth_getLogs` - get past events
+   - [ ] `eth_getTransactionReceipt` - get tx receipt
 
 3. **Provider Architecture**
-   - `struct Provider { url: str, session: HttpSession }`
-   - `fn new_provider(url: str, api_key: str) -> Provider`
-   - `fn provider_request(method: str, params: []) -> Result<Json, Error>`
-   - Error mapping (RPC errors to Blood `fails`)
+   - [x] Stateless URL-based helpers in `rpc/provider.blood`
+   - [x] JSON-RPC 2.0 envelope decoding with `std.json` (`@derive(std.Json)`) and `RpcError { message }` surfaced on RPC errors / non-200 HTTP
+   - [ ] `struct Provider { url: str, session: HttpSession }` and `new_provider(url, api_key)`
+   - [ ] Typed error-code mapping (RPC error codes to distinct Blood `fails`)
 
 4. **Deliverables**
-   - `net/provider.blood` with HTTP client and JSON-RPC methods
-   - Working Infura/Alchemy integration tests
-   - Automatic retry on network errors (exponential backoff)
-   - JSON-RPC error code handling
+   - [x] `rpc/provider.blood` with JSON-RPC methods (needs `http.Client` service, e.g. `provide { http.Client.Host }`)
+   - [x] `rpc/hex.blood` hex parsing/formatting utilities
+   - [x] `rpc/abi.blood` ABI selector, encode/decode helpers
+   - [x] `contracts/erc20.blood` ERC-20 read helpers (`symbol`, `name`, `decimals`, `total_supply`, `balance_of`)
+   - [x] Live Ethereum mainnet integration tests (`rpc/live_tests.blood`, `contracts/erc20_live_tests.blood`) against `https://ethereum-rpc.publicnode.com`
+   - [ ] Working Infura/Alchemy integration tests
+   - [ ] Automatic retry on network errors (exponential backoff)
 
 ### Technical Details
-- Use `std.os.Libc` for socket operations or external `curl` binary
-- Parse JSON responses with `std.json` or manual parsing
-- Handle Content-Type: application/json headers
-- Support both POST (most methods) and GET (eth_blockNumber variant)
+- Network access uses the native `http` package; `package.blood` grants `http`/`schedule` `.Clock`, `http`/`tls` `.Fs`, and `http`/`tls.io` `.Fs`, `.Net`
+- Responses are parsed with `std.json`; requests are JSON-RPC 2.0 POSTs with `Content-Type: application/json`
+- Provider helpers fail with `http.ClientError`, `http.InvalidHeader`, `RpcError`, `std.json.Bad`, `InvalidHex` (and `AbiError` / `std.Malformed` in ERC-20 string helpers)
+- Live tests use the public endpoint `https://ethereum-rpc.publicnode.com` and require network access
 
 ---
 
@@ -116,7 +122,7 @@ A detailed plan for implementing a full viem/ethers.js rewrite in Blood language
    - Test vectors against testnet/mainnet
 
 ### Technical Details
-- `keccak256` for address derivation (already have hash type)
+- `keccak256` for address derivation (available via `std.crypto.keccak256`)
 - `secp256k1` point multiplication for child key derivation
 - `ripemd160` for address hashing (Ethereum: keccak256 -> take last 20 bytes)
 - Base58Check encoding for legacy addresses
@@ -159,28 +165,32 @@ A detailed plan for implementing a full viem/ethers.js rewrite in Blood language
 
 ---
 
-## Phase 6: ABI Encoding/Decoding
+## Phase 6: ABI Encoding/Decoding (Basic Read-Only Subset Done)
 
-### Tasks
+### Done so far (`rpc/abi.blood`)
+- [x] Function selector: first 4 bytes of keccak-256 (`selector(signature)`)
+- [x] Encode: `encode_u64`, `encode_u256`, `encode_address`, `encode_string`
+- [x] Decode: `decode_u256`, `decode_u64`, `decode_string`, `decode_string_at` (dynamic offset/length)
+- [x] Offline unit tests with known ABI outputs (`rpc/abi_tests.blood`)
+
+### Remaining Tasks
 1. **ABI Specification Support**
-   - `abi.encode_packed(...)` - compact encoding
-   - `abi.encode(...)` - padded encoding (32-byte aligned)
-   - Function selector: `keccak256(function_signature)[:4]`
+   - [ ] `abi.encode_packed(...)` - compact encoding
+   - [ ] Full `abi.encode(...)` - arbitrary argument lists (32-byte aligned)
 
 2. **Type Support**
-   - `uint8`..`uint256`, `int8`..`int256`
-   - `address`, `bool`, `string`, `bytes`
-   - Static arrays, dynamic arrays, tuples
+   - [ ] `uint8`..`uint256`, `int8`..`int256` (signed types)
+   - [ ] `address`, `bool`, `string`, `bytes` (full); `bytes` fixed/dynamic still missing
+   - [ ] Static arrays, dynamic arrays, tuples
 
 3. **Function Encoding**
-   - `fn encode_function_call(abi: [String], name: str, args: []) -> Bytes`
-   - `fn encode_event(abi: [String], name: str, args: []) -> Bytes`
+   - [ ] `fn encode_function_call(abi: [String], name: str, args: []) -> Bytes`
+   - [ ] `fn encode_event(abi: [String], name: str, args: []) -> Bytes`
 
 4. **Deliverables**
-   - `abi/encoder.blood` with full ABI encoding
-   - `abi/decoder.blood` with basic decoding
-   - `fn function_selector(abi: [String], name: str) -> Hash`
-   - Test cases with known ABI outputs
+   - [ ] `abi/encoder.blood` with full ABI encoding
+   - [ ] `abi/decoder.blood` with full decoding
+   - [x] Basic ABI module in `rpc/abi.blood` with selector + encode/decode helpers
 
 ### Technical Details
 - `abi.encode(uint256(123))` = `000000000000000000000000000000000000000000000000000000000000007b` (padded to 32 bytes)
@@ -303,16 +313,16 @@ A detailed plan for implementing a full viem/ethers.js rewrite in Blood language
 
 ## Priority Matrix
 
-| Priority | Area | Effort | Impact |
-|----------|------|--------|--------|
-| P0 | JSON-RPC provider (basic methods) | Medium | High - enables all Ethereum interaction |
-| P0 | secp256k1 crypto | High | High - foundation for signing |
-| P1 | Transaction builder + RLP | High | High - enables signed transactions |
-| P1 | ABI encoding/decoding | Medium | Medium - needed for contract interaction |
-| P2 | HD wallet/mnemonic | Medium | Medium - user experience |
-| P2 | Event filtering | Medium | Medium - real-time features |
-| P3 | Middleware utilities | Low | Low - quality of life |
-| P3 | Documentation & examples | Medium | Medium - adoption |
+| Priority | Area | Effort | Impact | Status |
+|----------|------|--------|--------|--------|
+| P0 | secp256k1 crypto (curve ops + address derivation) | High | High - foundation for signing | Done (signing pending) |
+| P0 | JSON-RPC provider (read methods) | Medium | High - enables all Ethereum interaction | Read methods done; hardening pending |
+| P1 | Transaction builder + RLP + signing | High | High - enables signed transactions | Not started |
+| P1 | ABI encoding/decoding | Medium | Medium - needed for contract interaction | Basic subset done |
+| P2 | HD wallet/mnemonic | Medium | Medium - user experience | Not started |
+| P2 | Event filtering | Medium | Medium - real-time features | Not started |
+| P3 | Middleware utilities | Low | Low - quality of life | Not started |
+| P3 | Documentation & examples | Medium | Medium - adoption | In progress |
 
 ---
 
@@ -327,22 +337,24 @@ A detailed plan for implementing a full viem/ethers.js rewrite in Blood language
 | M5 | 20 weeks | Phase 8+10 complete: Middleware, docs, packaging |
 | M6 | 24 weeks | Full viem/ethers.js parity release |
 
+*Current status: M1 partially reached (curve ops + address derivation done, signing pending); M2 partially reached (read-only RPC methods + live tests done, hardening and more methods pending).*
+
 ---
 
 ## Success Criteria
 
 The project is complete when:
 
-1. ✅ `blood new eth-app` creates a working project
-2. ✅ `blood run` shows "Connected to Ethereum mainnet"
-3. ✅ `blood run` can send ETH transaction (signed with private key)
-4. ✅ `blood run` can read balance of any address
-5. ✅ `blood run` can decode contract ABI interactions
-6. ✅ `blood test` passes 100+ tests
-7. ✅ Package publishes to Blood registry
-8. ✅ Documentation has 10+ code examples
-9. ✅ Performance: block number query < 500ms
-10. ✅ Code parity with ethers.js viem for core functions
+1. [ ] `blood new eth-app` creates a working project
+2. [x] `blood run` connects to Ethereum mainnet and reads chain id / block number (demo queries the public RPC endpoint)
+3. [ ] `blood run` can send an ETH transaction (signed with private key)
+4. [x] Can read balance of any address (`rpc/provider.blood` `get_balance`, live test)
+5. [ ] Can decode arbitrary contract ABI interactions (basic uint/address/string decoding done; full ABI pending)
+6. [ ] `blood test` passes a large expanded suite (currently 29 offline unit test blocks + live mainnet tests)
+7. [ ] Package publishes to Blood registry
+8. [ ] Documentation has 10+ code examples
+9. [ ] Performance: block number query < 500ms (unmeasured)
+10. [ ] Code parity with ethers.js / viem for core functions
 
 ---
 
@@ -352,7 +364,7 @@ The project is complete when:
 |------|------------|
 | Blood lacks some features (floats, some libs) | Use fixed-point math, FFI for C libraries |
 | Performance concerns with interpreted language | Optimize critical paths, consider WASM backend |
-| secp256k1 implementation correctness | Use battle-tested libsecp256k1 via FFI, extensive test vectors |
+| secp256k1 implementation correctness | Extensive known-answer test vectors (currently pure Blood; FFI to libsecp256k1 remains an option); not yet audited |
 | JSON parsing performance | Manual parsing for known structures, optimize later |
 | Fragmented attention across 10 phases | Focus on P0 items first, iterative release schedule |
 
@@ -366,20 +378,16 @@ git clone https://github.com/Danijel-Enoch/triblood.git
 cd triblood
 export PATH="$HOME/.blood/bin:$PATH"
 
-# Run existing tests
-blood check       # Type check
-blood test        # Run tests
-blood run         # Run main
-
-# Development workflow
-blood watch       # Watch for changes (if supported)
-blood profile     # Performance profiling
-blood bench       # Micro-benchmarks
+# Run existing checks and tests
+blood check       # Type check (toolchain v0.0.25)
+blood test        # Full suite: offline unit tests + live mainnet tests (network required)
+blood run         # Run the demo in main.blood (hits the public RPC endpoint, needs http service)
 
 # Add new features following roadmap phases
-# 1. Add crypto in Phase 2
-# 2. Add RPC methods in Phase 3
-# 3. Add transaction types in Phase 4-5
+# 1. ECDSA signing/recovery in Phase 2 (crypto/u256.blood, crypto/secp256k1.blood)
+# 2. More RPC methods, timeouts/retries in Phase 3 (rpc/provider.blood)
+# 3. Transaction types, RLP and signing in Phase 4-5
+# 4. Full ABI support in Phase 6 (rpc/abi.blood)
 ```
 
 ---

@@ -1,0 +1,264 @@
+namespace triblood.crypto
+
+// 256-bit unsigned integers as 4 little-endian u64 limbs: a[0] is least significant.
+// Modular operations reduce modulo the secp256k1 prime
+// P = 2^256 - 2^32 - 977 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F.
+// Modular functions expect canonical inputs in [0, P).
+
+// K = 2^32 + 977 = 2^256 mod P.
+const K: u64 = 0x1000003D1u64
+
+pub fn zero() -> [u64; 4] {
+    [0u64, 0u64, 0u64, 0u64]
+}
+
+pub fn one() -> [u64; 4] {
+    [1u64, 0u64, 0u64, 0u64]
+}
+
+pub fn prime_p() -> [u64; 4] {
+    [0xFFFFFFFEFFFFFC2Fu64, 0xFFFFFFFFFFFFFFFFu64, 0xFFFFFFFFFFFFFFFFu64, 0xFFFFFFFFFFFFFFFFu64]
+}
+
+pub fn is_zero(a: [u64; 4]) -> bool {
+    a[0] == 0u64 && a[1] == 0u64 && a[2] == 0u64 && a[3] == 0u64
+}
+
+pub fn eq(a: [u64; 4], b: [u64; 4]) -> bool {
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+}
+
+pub fn lt(a: [u64; 4], b: [u64; 4]) -> bool {
+    if a[3] != b[3] { return a[3] < b[3] }
+    if a[2] != b[2] { return a[2] < b[2] }
+    if a[1] != b[1] { return a[1] < b[1] }
+    a[0] < b[0]
+}
+
+pub fn gte(a: [u64; 4], b: [u64; 4]) -> bool {
+    !lt(a, b)
+}
+
+/// Sum `a + b` as a 256-bit value plus a carry-out flag.
+pub fn add(a: [u64; 4], b: [u64; 4]) -> ([u64; 4], bool) {
+    let r: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    let carry: u64 = 0u64
+    for i in 0..4u64 {
+        let s1: u64 = a[i].wrapping_add(b[i])
+        let c1: u64 = if s1 < a[i] { 1u64 } else { 0u64 }
+        let s2: u64 = s1.wrapping_add(carry)
+        let c2: u64 = if s2 < s1 { 1u64 } else { 0u64 }
+        r[i] = s2
+        carry = c1 + c2
+    }
+    (r, carry == 1u64)
+}
+
+/// Difference `a - b` as a 256-bit value plus a borrow-out flag.
+pub fn sub(a: [u64; 4], b: [u64; 4]) -> ([u64; 4], bool) {
+    let r: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    let borrow: u64 = 0u64
+    for i in 0..4u64 {
+        let d1: u64 = a[i].wrapping_sub(b[i])
+        let b1: u64 = if a[i] < b[i] { 1u64 } else { 0u64 }
+        let d2: u64 = d1.wrapping_sub(borrow)
+        let b2: u64 = if d1 < borrow { 1u64 } else { 0u64 }
+        r[i] = d2
+        borrow = b1 + b2
+    }
+    (r, borrow == 1u64)
+}
+
+/// Add a single u64 to a 256-bit value, discarding any carry out.
+pub fn add_small(x: [u64; 4], v: u64) -> [u64; 4] {
+    let r: [u64; 4] = [x[0], x[1], x[2], x[3]]
+    let s: u64 = r[0].wrapping_add(v)
+    let carry: u64 = if s < r[0] { 1u64 } else { 0u64 }
+    r[0] = s
+    for i in 1..4u64 {
+        if carry == 0u64 { break }
+        let t: u64 = r[i].wrapping_add(carry)
+        carry = if t < r[i] { 1u64 } else { 0u64 }
+        r[i] = t
+    }
+    r
+}
+
+/// Full 64x64 -> 128-bit product as `[lo, hi]`.
+fn mul_u64(a: u64, b: u64) -> [u64; 2] {
+    let mask: u64 = 0xFFFFFFFFu64
+    let alo: u64 = a & mask
+    let ahi: u64 = a >> 32u64
+    let blo: u64 = b & mask
+    let bhi: u64 = b >> 32u64
+    let p00: u64 = alo.wrapping_mul(blo)
+    let p01: u64 = ahi.wrapping_mul(blo)
+    let p10: u64 = alo.wrapping_mul(bhi)
+    let p11: u64 = ahi.wrapping_mul(bhi)
+    let mid: u64 = p01.wrapping_add(p10)
+    let mid_carry: u64 = if mid < p01 { 1u64 } else { 0u64 }
+    let lo_part: u64 = mid << 32u64
+    let lo: u64 = p00.wrapping_add(lo_part)
+    let lo_carry: u64 = if lo < p00 { 1u64 } else { 0u64 }
+    let hi: u64 = p11
+        .wrapping_add(mid >> 32u64)
+        .wrapping_add(mid_carry << 32u64)
+        .wrapping_add(lo_carry)
+    [lo, hi]
+}
+
+/// Schoolbook 256x256 -> 512-bit product (8 little-endian limbs).
+pub fn mul_wide(a: [u64; 4], b: [u64; 4]) -> [u64; 8] {
+    let r: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    for i in 0..4u64 {
+        let carry: u64 = 0u64
+        for j in 0..4u64 {
+            let p: [u64; 2] = mul_u64(a[i], b[j])
+            let s1: u64 = r[i + j].wrapping_add(p[0])
+            let c1: u64 = if s1 < r[i + j] { 1u64 } else { 0u64 }
+            let s2: u64 = s1.wrapping_add(carry)
+            let c2: u64 = if s2 < s1 { 1u64 } else { 0u64 }
+            r[i + j] = s2
+            carry = p[1].wrapping_add(c1).wrapping_add(c2)
+        }
+        r[i + 4u64] = carry
+    }
+    r
+}
+
+/// Reduce a 512-bit value modulo P using 2^256 = K (mod P), K = 2^32 + 977.
+pub fn reduce(x: [u64; 8]) -> [u64; 4] {
+    // Step 1: prod = hi * K, a 5-limb value (hi = x[4..8]).
+    let prod: [u64; 5] = [0u64, 0u64, 0u64, 0u64, 0u64]
+    let carry: u64 = 0u64
+    for i in 0..4u64 {
+        let p: [u64; 2] = mul_u64(x[i + 4u64], K)
+        let s: u64 = p[0].wrapping_add(carry)
+        let c: u64 = if s < p[0] { 1u64 } else { 0u64 }
+        prod[i] = s
+        carry = p[1].wrapping_add(c)
+    }
+    prod[4] = carry
+
+    // Step 2: y = lo + prod, a 5-limb value.
+    let y: [u64; 5] = [0u64, 0u64, 0u64, 0u64, 0u64]
+    let carry2: u64 = 0u64
+    for i in 0..4u64 {
+        let s1: u64 = x[i].wrapping_add(prod[i])
+        let c1: u64 = if s1 < x[i] { 1u64 } else { 0u64 }
+        let s2: u64 = s1.wrapping_add(carry2)
+        let c2: u64 = if s2 < s1 { 1u64 } else { 0u64 }
+        y[i] = s2
+        carry2 = c1 + c2
+    }
+    y[4] = prod[4].wrapping_add(carry2)
+
+    // Step 3: fold y[4]*2^256 = y[4]*K back into the low 256 bits.
+    let t: [u64; 2] = mul_u64(y[4], K)
+    let res: [u64; 4] = [y[0], y[1], y[2], y[3]]
+    let s0: u64 = res[0].wrapping_add(t[0])
+    let c0: u64 = if s0 < res[0] { 1u64 } else { 0u64 }
+    res[0] = s0
+    let s1a: u64 = res[1].wrapping_add(t[1])
+    let c1a: u64 = if s1a < res[1] { 1u64 } else { 0u64 }
+    let s1b: u64 = s1a.wrapping_add(c0)
+    let c1b: u64 = if s1b < s1a { 1u64 } else { 0u64 }
+    res[1] = s1b
+    let c1tot: u64 = c1a + c1b
+    let s2: u64 = res[2].wrapping_add(c1tot)
+    let c2: u64 = if s2 < res[2] { 1u64 } else { 0u64 }
+    res[2] = s2
+    let s3: u64 = res[3].wrapping_add(c2)
+    let c3: u64 = if s3 < res[3] { 1u64 } else { 0u64 }
+    res[3] = s3
+
+    // Step 4: if the second fold carried, add K once more (res is then small).
+    if c3 == 1u64 {
+        res = add_small(res, K)
+    }
+
+    // Step 5: canonicalize by subtracting P at most once (res < 2^256 < 2P).
+    let p_limbs: [u64; 4] = prime_p()
+    if !lt(res, p_limbs) {
+        let (d, _) = sub(res, p_limbs)
+        res = d
+    }
+    res
+}
+
+pub fn add_mod(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    let (s, carry) = add(a, b)
+    let r: [u64; 4] = s
+    if carry {
+        r = add_small(r, K)
+    }
+    let p_limbs: [u64; 4] = prime_p()
+    if !lt(r, p_limbs) {
+        let (d, _) = sub(r, p_limbs)
+        r = d
+    }
+    r
+}
+
+pub fn sub_mod(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    let p_limbs: [u64; 4] = prime_p()
+    if lt(a, b) {
+        let (pb, _) = sub(p_limbs, b)
+        let (r, _) = add(a, pb)
+        return r
+    }
+    let (d, _) = sub(a, b)
+    d
+}
+
+pub fn mul_mod(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    reduce(mul_wide(a, b))
+}
+
+pub fn pow_mod(base: [u64; 4], exp: [u64; 4]) -> [u64; 4] {
+    let result: [u64; 4] = one()
+    let b: [u64; 4] = base
+    for i in 0..256u64 {
+        let limb: u64 = i / 64u64
+        let bit: u64 = (exp[limb] >> (i % 64u64)) & 1u64
+        if bit == 1u64 {
+            result = mul_mod(result, b)
+        }
+        b = mul_mod(b, b)
+    }
+    result
+}
+
+/// Multiplicative inverse modulo P via Fermat's little theorem, a^(P-2).
+pub fn inv_mod(a: [u64; 4]) -> [u64; 4] {
+    let exp: [u64; 4] = [0xFFFFFFFEFFFFFC2Du64, 0xFFFFFFFFFFFFFFFFu64, 0xFFFFFFFFFFFFFFFFu64, 0xFFFFFFFFFFFFFFFFu64]
+    pow_mod(a, exp)
+}
+
+/// Decode a 32-byte big-endian unsigned integer into limbs.
+pub fn from_bytes_be(b: [u8; 32]) -> [u64; 4] {
+    let out: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    for i in 0..4u64 {
+        let base: u64 = (3u64 - i) * 8u64
+        let v: u64 = 0u64
+        for k in 0..8u64 {
+            v = (v << 8u64) | b[base + k].to_u64()
+        }
+        out[i] = v
+    }
+    out
+}
+
+/// Encode limbs as a 32-byte big-endian unsigned integer.
+pub fn to_bytes_be(a: [u64; 4]) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..4u64 {
+        let base: u64 = (3u64 - i) * 8u64
+        let v: u64 = a[i]
+        for k in 0..8u64 {
+            let shift: u64 = 8u64 * (7u64 - k)
+            out[base + k] = ((v >> shift) & 0xFFu64).to_u8()
+        }
+    }
+    out
+}

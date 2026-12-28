@@ -1,0 +1,120 @@
+namespace triblood.rpc
+
+test "parse_u64 accepts 0x, plain, and upper-case hex" {
+    assert parse_u64("0x0")? == 0u64
+    assert parse_u64("0x197d980")? == 26728832u64
+    assert parse_u64("1a")? == 26u64
+    assert parse_u64("0xFF")? == 255u64
+    assert parse_u64("0xffffffffffffffff")? == 18446744073709551615u64
+}
+
+test "parse_u64 rejects empty, bad digit, and overflow" {
+    let empty: u64 = try {
+        let _ = parse_u64("0x")?
+        0
+    } catch {
+        InvalidHex { .. } => 1,
+    }
+    assert empty == 1
+    let bad: u64 = try {
+        let _ = parse_u64("0xzz")?
+        0
+    } catch {
+        InvalidHex { .. } => 1,
+    }
+    assert bad == 1
+    let over: u64 = try {
+        let _ = parse_u64("0x10000000000000000")?
+        0
+    } catch {
+        InvalidHex { .. } => 1,
+    }
+    assert over == 1
+}
+
+test "parse_u256 matches reference limbs" {
+    let one_v: [u64; 4] = parse_u256("0x1")?
+    assert one_v[0] == 1u64 && one_v[1] == 0u64 && one_v[2] == 0u64 && one_v[3] == 0u64
+    let shift: [u64; 4] = parse_u256("0x10000000000000000")?
+    assert shift[0] == 0u64 && shift[1] == 1u64 && shift[2] == 0u64 && shift[3] == 0u64
+    let max: [u64; 4] = parse_u256("0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")?
+    for i in 0..4u64 {
+        assert max[i] == 0xffffffffffffffffu64
+    }
+    let a: [u64; 4] = parse_u256("0x0123456789abcdeffedcba987654321000112233445566778899aabbccddeeff")?
+    assert a[0] == 0x8899aabbccddeeffu64
+    assert a[1] == 0x0011223344556677u64
+    assert a[2] == 0xfedcba9876543210u64
+    assert a[3] == 0x0123456789abcdefu64
+}
+
+test "parse_u256 rejects values above 256 bits" {
+    let big: str = "0x1"
+    for i in 0..64u64 {
+        big.push("0")
+    }
+    let over: u64 = try {
+        let _ = parse_u256(big)?
+        0
+    } catch {
+        InvalidHex { .. } => 1,
+    }
+    assert over == 1
+}
+
+test "parse_bytes decodes and rejects odd length" {
+    let b: Vec<u8> = parse_bytes("0xdeadbeef")?
+    assert b.len() == 4u64
+    assert b[0] == 0xdeu8 && b[1] == 0xadu8 && b[2] == 0xbeu8 && b[3] == 0xefu8
+    let plain: Vec<u8> = parse_bytes("0102")?
+    assert plain.len() == 2u64 && plain[0] == 1u8 && plain[1] == 2u8
+    let empty: Vec<u8> = parse_bytes("0x")?
+    assert empty.len() == 0u64
+    let odd: u64 = try {
+        let _ = parse_bytes("0xabc")?
+        0
+    } catch {
+        InvalidHex { .. } => 1,
+    }
+    assert odd == 1
+}
+
+test "parse_address accepts valid USDC address" {
+    let addr: [u8; 20] = parse_address("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48")?
+    assert addr[0] == 0xa0u8 && addr[1] == 0xb8u8 && addr[2] == 0x69u8 && addr[3] == 0x91u8
+    assert addr[16] == 0x36u8 && addr[17] == 0x06u8 && addr[18] == 0xebu8 && addr[19] == 0x48u8
+    let bad: u64 = try {
+        let _ = parse_address("0x1234")?
+        0
+    } catch {
+        InvalidHex { .. } => 1,
+    }
+    assert bad == 1
+}
+
+test "to_hex and to_hex_prefixed round-trip" {
+    let b: [u8; 4] = [0xdeu8, 0xadu8, 0xbeu8, 0xefu8]
+    assert to_hex(b) == "deadbeef"
+    assert to_hex_prefixed(b) == "0xdeadbeef"
+    let rt: Vec<u8> = parse_bytes(to_hex_prefixed(b))?
+    assert rt.len() == 4u64 && rt[0] == 0xdeu8 && rt[3] == 0xefu8
+    let zero: [u8; 2] = [0u8, 0x0au8]
+    assert to_hex(zero) == "000a"
+}
+
+test "u256_to_hex minimal form and round-trip" {
+    let zero_v: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    assert u256_to_hex(zero_v) == "0x0"
+    let one_v: [u64; 4] = [1u64, 0u64, 0u64, 0u64]
+    assert u256_to_hex(one_v) == "0x1"
+    let sixteen: [u64; 4] = [16u64, 0u64, 0u64, 0u64]
+    assert u256_to_hex(sixteen) == "0x10"
+    let lowbyte: [u64; 4] = [10u64, 0u64, 0u64, 0u64]
+    assert u256_to_hex(lowbyte) == "0xa"
+    let big: [u64; 4] = [0u64, 1u64, 0u64, 0u64]
+    assert u256_to_hex(big) == "0x10000000000000000"
+    let rt: [u64; 4] = parse_u256(u256_to_hex(big))?
+    for i in 0..4u64 {
+        assert rt[i] == big[i]
+    }
+}

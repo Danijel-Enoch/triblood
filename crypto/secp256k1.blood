@@ -1,0 +1,199 @@
+namespace triblood.crypto
+
+// secp256k1 elliptic curve: y^2 = x^3 + 7 over F_P, P = 2^256 - 2^32 - 977.
+// Points use Jacobian coordinates (X, Y, Z) representing affine (X/Z^2, Y/Z^3);
+// the point at infinity has Z = 0.
+
+@derive(Copy)
+pub struct JPoint {
+    x: [u64; 4],
+    y: [u64; 4],
+    z: [u64; 4],
+}
+
+pub struct InvalidPrivateKey {}
+
+pub fn infinity() -> JPoint {
+    JPoint { x: zero(), y: zero(), z: zero() }
+}
+
+pub fn generator() -> JPoint {
+    // Gx = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798
+    // Gy = 0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8
+    let x: [u64; 4] = [0x59f2815b16f81798u64, 0x029bfcdb2dce28d9u64, 0x55a06295ce870b07u64, 0x79be667ef9dcbbacu64]
+    let y: [u64; 4] = [0x9c47d08ffb10d4b8u64, 0xfd17b448a6855419u64, 0x5da4fbfc0e1108a8u64, 0x483ada7726a3c465u64]
+    JPoint { x: x, y: y, z: one() }
+}
+
+pub fn group_order() -> [u64; 4] {
+    // n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+    [0xbfd25e8cd0364141u64, 0xbaaedce6af48a03bu64, 0xfffffffffffffffeu64, 0xffffffffffffffffu64]
+}
+
+pub fn is_valid_scalar(k: [u64; 4]) -> bool {
+    !is_zero(k) && lt(k, group_order())
+}
+
+/// Double a Jacobian point on y^2 = x^3 + 7 (a = 0).
+fn point_double(p: JPoint) -> JPoint {
+    if is_zero(p.z) {
+        return p
+    }
+    let a: [u64; 4] = mul_mod(p.x, p.x)
+    let b: [u64; 4] = mul_mod(p.y, p.y)
+    let c: [u64; 4] = mul_mod(b, b)
+
+    let xb: [u64; 4] = add_mod(p.x, b)
+    let xb2: [u64; 4] = mul_mod(xb, xb)
+    let t1: [u64; 4] = sub_mod(xb2, a)
+    let t2: [u64; 4] = sub_mod(t1, c)
+    let d: [u64; 4] = add_mod(t2, t2)
+
+    let e: [u64; 4] = add_mod(add_mod(a, a), a)
+    let f: [u64; 4] = mul_mod(e, e)
+
+    let d2: [u64; 4] = add_mod(d, d)
+    let x3: [u64; 4] = sub_mod(f, d2)
+
+    let dx: [u64; 4] = sub_mod(d, x3)
+    let edx: [u64; 4] = mul_mod(e, dx)
+    let c2: [u64; 4] = add_mod(c, c)
+    let c4: [u64; 4] = add_mod(c2, c2)
+    let c8: [u64; 4] = add_mod(c4, c4)
+    let y3: [u64; 4] = sub_mod(edx, c8)
+
+    let yz: [u64; 4] = mul_mod(p.y, p.z)
+    let z3: [u64; 4] = add_mod(yz, yz)
+
+    JPoint { x: x3, y: y3, z: z3 }
+}
+
+/// Add two Jacobian points (add-2007-bl, general case).
+fn point_add(p: JPoint, q: JPoint) -> JPoint {
+    if is_zero(p.z) {
+        return q
+    }
+    if is_zero(q.z) {
+        return p
+    }
+    let z1z1: [u64; 4] = mul_mod(p.z, p.z)
+    let z2z2: [u64; 4] = mul_mod(q.z, q.z)
+    let u1: [u64; 4] = mul_mod(p.x, z2z2)
+    let u2: [u64; 4] = mul_mod(q.x, z1z1)
+    let s1: [u64; 4] = mul_mod(mul_mod(p.y, q.z), z2z2)
+    let s2: [u64; 4] = mul_mod(mul_mod(q.y, p.z), z1z1)
+
+    let h: [u64; 4] = sub_mod(u2, u1)
+    if is_zero(h) {
+        if eq(s1, s2) {
+            return point_double(p)
+        }
+        return infinity()
+    }
+
+    let h2: [u64; 4] = add_mod(h, h)
+    let i: [u64; 4] = mul_mod(h2, h2)
+    let j: [u64; 4] = mul_mod(h, i)
+
+    let sdiff: [u64; 4] = sub_mod(s2, s1)
+    let r: [u64; 4] = add_mod(sdiff, sdiff)
+    let v: [u64; 4] = mul_mod(u1, i)
+
+    let r2: [u64; 4] = mul_mod(r, r)
+    let v2: [u64; 4] = add_mod(v, v)
+    let x3: [u64; 4] = sub_mod(sub_mod(r2, j), v2)
+
+    let vx: [u64; 4] = sub_mod(v, x3)
+    let rvx: [u64; 4] = mul_mod(r, vx)
+    let s1j: [u64; 4] = mul_mod(s1, j)
+    let s1j2: [u64; 4] = add_mod(s1j, s1j)
+    let y3: [u64; 4] = sub_mod(rvx, s1j2)
+
+    let zsum: [u64; 4] = add_mod(p.z, q.z)
+    let zsum2: [u64; 4] = mul_mod(zsum, zsum)
+    let zt: [u64; 4] = sub_mod(sub_mod(zsum2, z1z1), z2z2)
+    let z3: [u64; 4] = mul_mod(zt, h)
+
+    JPoint { x: x3, y: y3, z: z3 }
+}
+
+pub fn scalar_mul(k: [u64; 4], p: JPoint) -> JPoint {
+    let result: JPoint = infinity()
+    let base: JPoint = p
+    for i in 0..256u64 {
+        let limb: u64 = i / 64u64
+        let bit: u64 = (k[limb] >> (i % 64u64)) & 1u64
+        if bit == 1u64 {
+            result = point_add(result, base)
+        }
+        base = point_double(base)
+    }
+    result
+}
+
+/// Convert Jacobian to affine; the bool is false for the point at infinity.
+pub fn to_affine(p: JPoint) -> ([u64; 4], [u64; 4], bool) {
+    if is_zero(p.z) {
+        return (zero(), zero(), false)
+    }
+    let zinv: [u64; 4] = inv_mod(p.z)
+    let zinv2: [u64; 4] = mul_mod(zinv, zinv)
+    let zinv3: [u64; 4] = mul_mod(zinv2, zinv)
+    let ax: [u64; 4] = mul_mod(p.x, zinv2)
+    let ay: [u64; 4] = mul_mod(p.y, zinv3)
+    (ax, ay, true)
+}
+
+pub fn public_key_point(priv_key: [u8; 32]) -> JPoint fails { InvalidPrivateKey } {
+    let k: [u64; 4] = from_bytes_be(priv_key)
+    if !is_valid_scalar(k) {
+        fail InvalidPrivateKey {}
+    }
+    let q: JPoint = scalar_mul(k, generator())
+    q
+}
+
+pub fn public_key_bytes(priv_key: [u8; 32]) -> ([u8; 32], [u8; 32]) fails { InvalidPrivateKey } {
+    let point: JPoint = public_key_point(priv_key)?
+    let (x, y, valid) = to_affine(point)
+    if !valid {
+        fail InvalidPrivateKey {}
+    }
+    (to_bytes_be(x), to_bytes_be(y))
+}
+
+/// Ethereum address: last 20 bytes of keccak256(x || y) where x, y are 32-byte big-endian.
+pub fn address_from_public_key(x: [u8; 32], y: [u8; 32]) -> [u8; 20] {
+    let buf: [u8; 64] = [0u8; 64]
+    for i in 0..32u64 {
+        buf[i] = x[i]
+        buf[32u64 + i] = y[i]
+    }
+    let hash: [u8; 32] = std.crypto.keccak256(buf)
+    let addr: [u8; 20] = [0u8; 20]
+    for i in 0..20u64 {
+        addr[i] = hash[12u64 + i]
+    }
+    addr
+}
+
+pub fn address_from_private(priv_key: [u8; 32]) -> [u8; 20] fails { InvalidPrivateKey } {
+    let (x, y) = public_key_bytes(priv_key)?
+    address_from_public_key(x, y)
+}
+
+pub fn is_on_curve(p: JPoint) -> bool {
+    if is_zero(p.z) {
+        return true
+    }
+    let (x, y, valid) = to_affine(p)
+    if !valid {
+        return true
+    }
+    let lhs: [u64; 4] = mul_mod(y, y)
+    let x2: [u64; 4] = mul_mod(x, x)
+    let x3: [u64; 4] = mul_mod(x2, x)
+    let seven: [u64; 4] = [7u64, 0u64, 0u64, 0u64]
+    let rhs: [u64; 4] = add_mod(x3, seven)
+    eq(lhs, rhs)
+}

@@ -1,0 +1,39 @@
+namespace triblood.rpc
+
+fn live_deposit_contract() -> [u8; 20] {
+    [0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x21u8, 0x9au8, 0xb5u8, 0x40u8, 0x35u8, 0x6cu8, 0xbbu8, 0x83u8, 0x9cu8, 0xbeu8, 0x05u8, 0x30u8, 0x3du8, 0x77u8, 0x05u8, 0xfau8]
+}
+
+test "live mainnet chain id and block number" {
+    provide { http.Client.Host } {
+        let id: u64 = chain_id("https://ethereum-rpc.publicnode.com")?
+        assert id == 1u64
+        let block: u64 = block_number("https://ethereum-rpc.publicnode.com")?
+        assert block > 20_000_000u64
+    }
+}
+
+test "live deposit contract holds ETH and gas price is nonzero" {
+    provide { http.Client.Host } {
+        let url: str = "https://ethereum-rpc.publicnode.com"
+        let deposit: [u8; 20] = live_deposit_contract()
+        let bal: [u64; 4] = get_balance(url, deposit)?
+        assert !triblood.crypto.is_zero(bal)
+        let gp: [u64; 4] = gas_price(url)?
+        assert !triblood.crypto.is_zero(gp)
+    }
+}
+
+test "live unknown RPC method surfaces RpcError" {
+    provide { http.Client.Host } {
+        let url: str = "https://ethereum-rpc.publicnode.com"
+        let failed: u64 = try {
+            let _ = request(url, "eth_definitelyNotAMethod", "[]")?
+            0
+        } catch {
+            RpcError { .. } => 1,
+            _ => ?,
+        }
+        assert failed == 1
+    }
+}

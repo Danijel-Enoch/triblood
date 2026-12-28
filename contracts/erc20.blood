@@ -1,0 +1,55 @@
+namespace triblood.contracts
+
+/// ERC-20 helpers that read live state over JSON-RPC.
+pub fn symbol(url: str, token: [u8; 20]) -> str
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.rpc.AbiError, std.Malformed }
+{
+    let data: [u8; 4] = triblood.rpc.selector("symbol()")
+    let result: Vec<u8> = triblood.rpc.call(url, token, data)?
+    triblood.rpc.decode_string(result)?
+}
+
+pub fn name(url: str, token: [u8; 20]) -> str
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.rpc.AbiError, std.Malformed }
+{
+    let data: [u8; 4] = triblood.rpc.selector("name()")
+    let result: Vec<u8> = triblood.rpc.call(url, token, data)?
+    triblood.rpc.decode_string(result)?
+}
+
+pub fn decimals(url: str, token: [u8; 20]) -> u8
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.rpc.AbiError }
+{
+    let data: [u8; 4] = triblood.rpc.selector("decimals()")
+    let result: Vec<u8> = triblood.rpc.call(url, token, data)?
+    triblood.rpc.decode_u8(result, 0u64)?
+}
+
+pub fn total_supply(url: str, token: [u8; 20]) -> [u64; 4]
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.rpc.AbiError }
+{
+    let data: [u8; 4] = triblood.rpc.selector("totalSupply()")
+    let result: Vec<u8> = triblood.rpc.call(url, token, data)?
+    triblood.rpc.decode_u256(result, 0u64)?
+}
+
+pub fn balance_of(url: str, token: [u8; 20], holder: [u8; 20]) -> [u64; 4]
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.rpc.AbiError }
+{
+    let data: Vec<u8> = []
+    let sel: [u8; 4] = triblood.rpc.selector("balanceOf(address)")
+    for i in 0..4u64 {
+        data.push(sel[i])
+    }
+    let word: [u8; 32] = triblood.rpc.encode_address(holder)
+    for i in 0..32u64 {
+        data.push(word[i])
+    }
+    let result: Vec<u8> = triblood.rpc.call(url, token, data)?
+    triblood.rpc.decode_u256(result, 0u64)?
+}

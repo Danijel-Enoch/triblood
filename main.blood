@@ -1,69 +1,42 @@
 namespace triblood
 
-struct Address { raw: [u8; 20] }
-struct BlockNumber { raw: u64 }
-struct Hash { raw: [u8; 32] }
+// Live demo: derive an address from private key 1, then read mainnet state.
+fn main() needs { std.sys.Stdio } fails {
+    std.sys.IoError,
+    http.ClientError,
+    http.InvalidHeader,
+    triblood.rpc.RpcError,
+    std.json.Bad,
+    triblood.rpc.InvalidHex,
+    triblood.rpc.AbiError,
+    std.Malformed,
+    triblood.crypto.InvalidPrivateKey,
+} {
+    // Private key 1 is 31 zero bytes followed by 1.
+    let key: [u8; 32] = [0u8; 32]
+    key[31] = 1u8
+    let addr: [u8; 20] = triblood.crypto.address_from_private(key)?
+    let addr_hex: str = triblood.rpc.to_hex_prefixed(addr)
+    std.sys.Stdio.write_out("address: ${addr_hex}\n")?
 
-const INFURA_PROJECT_ID: str = "YOUR_INFURA_PROJECT_ID"
+    let url: str = "https://ethereum-rpc.publicnode.com"
+    // USDC on Ethereum mainnet.
+    let usdc: [u8; 20] = [0xa0u8, 0xb8u8, 0x69u8, 0x91u8, 0xc6u8, 0x21u8, 0x8bu8, 0x36u8, 0xc1u8, 0xd1u8, 0x9du8, 0x4au8, 0x2eu8, 0x9eu8, 0xb0u8, 0xceu8, 0x36u8, 0x06u8, 0xebu8, 0x48u8]
 
-fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let block_num = eth_block_number()
-    let addr: Address = Address { raw: [0u8; 20] }
-    let hex = "0x19500000"
-    std.sys.Stdio.write_out(hex)?
-}
+    provide { http.Client.Host } {
+        let id: u64 = triblood.rpc.chain_id(url)?
+        std.sys.Stdio.write_out("chain id: ${id}\n")?
 
-fn eth_block_number() -> BlockNumber {
-    BlockNumber { raw: 19500000 }
-}
+        let block: u64 = triblood.rpc.block_number(url)?
+        std.sys.Stdio.write_out("block number: ${block}\n")?
 
-fn eth_get_balance(addr: Address) -> BlockNumber {
-    BlockNumber { raw: 1000000 }
-}
+        let sym: str = triblood.contracts.symbol(url, usdc)?
+        let token_name: str = triblood.contracts.name(url, usdc)?
+        let dec: u8 = triblood.contracts.decimals(url, usdc)?
+        std.sys.Stdio.write_out("USDC: symbol=${sym} name=${token_name} decimals=${dec}\n")?
 
-fn addr_to_hex(addr: Address) -> str {
-    "0x"
-}
-
-fn json_rpc(method: str, params: [str]) -> str {
-    "{}"
-}
-
-fn params_to_json(params: [str]) -> str {
-    "[]"
-}
-
-fn escape_json_string(s: str) -> str {
-    ""
-}
-
-fn extract_json_field(str: str, field: str, sub_field: str) -> str {
-    ""
-}
-
-fn u64_from_hex(hex_str: str) -> u64 {
-    0
-}
-
-fn hex_char_to_val(c: u8) -> u64 {
-    0
-}
-
-fn strip_0x(str: str) -> str {
-    "0x1950000"
-}
-
-fn string_of_u64(n: u64) -> str {
-    "1950000"
-}
-
-test "block number positive" {
-    let block = eth_block_number()
-    assert block.raw > 0
-}
-
-test "balance positive" {
-    let addr: Address = Address { raw: [0u8; 20] }
-    let bal = eth_get_balance(addr)
-    assert bal.raw >= 0
+        let ts: [u64; 4] = triblood.contracts.total_supply(url, usdc)?
+        let ts_hex: str = triblood.rpc.u256_to_hex(ts)
+        std.sys.Stdio.write_out("USDC total supply: ${ts_hex}\n")?
+    }
 }
