@@ -197,3 +197,13 @@ pub fn is_on_curve(p: JPoint) -> bool {
     let rhs: [u64; 4] = add_mod(x3, seven)
     eq(lhs, rhs)
 }
+
+/// Build an affine curve point from field coordinates (Z = 1).
+pub fn point_from_affine(x: [u64; 4], y: [u64; 4]) -> JPoint {
+    JPoint { x: x, y: y, z: one() }
+}
+
+/// Public wrapper around Jacobian point addition, used by signature verification.
+pub fn point_add_public(a: JPoint, b: JPoint) -> JPoint {
+    point_add(a, b)
+}

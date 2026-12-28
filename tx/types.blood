@@ -1,0 +1,13 @@
+namespace triblood.tx
+
+/// An unsigned Ethereum transaction (legacy / EIP-155 field set).
+/// `gas_price` and `value` are 256-bit quantities as little-endian u64 limbs.
+pub struct Transaction {
+    pub nonce: u64
+    pub gas_price: [u64; 4]
+    pub gas_limit: u64
+    pub to: Option<[u8; 20]>
+    pub value: [u64; 4]
+    pub data: Vec<u8>
+    pub chain_id: u64
+}

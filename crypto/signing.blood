@@ -1,0 +1,129 @@
+namespace triblood.crypto
+
+// ECDSA secp256k1 signing and verification with RFC 6979 deterministic nonces.
+
+pub struct Signature {
+    pub r: [u64; 4]
+    pub s: [u64; 4]
+    pub v: u8
+}
+
+/// HMAC-SHA256 over V || marker || int2octets(x) || bits2octets(z), per RFC 6979.
+priv fn hmac_6979(key: [u8; 32], v: [u8; 32], marker: u8, x: [u8; 32], z: [u8; 32]) -> [u8; 32] {
+    let data: Vec<u8> = []
+    for i in 0..32u64 {
+        data.push(v[i])
+    }
+    data.push(marker)
+    for i in 0..32u64 {
+        data.push(x[i])
+    }
+    for i in 0..32u64 {
+        data.push(z[i])
+    }
+    std.crypto.hmac_sha256(key, data)
+}
+
+/// Deterministic RFC 6979 nonce for secp256k1 using HMAC-SHA256.
+pub fn rfc6979_nonce(x_bytes: [u8; 32], digest: [u8; 32]) -> [u64; 4] {
+    let z: [u64; 4] = reduce_n(scalar_from_bytes(digest))
+    let z_bytes: [u8; 32] = scalar_to_bytes(z)
+
+    let v: [u8; 32] = [0x01u8; 32]
+    let k: [u8; 32] = [0x00u8; 32]
+
+    k = hmac_6979(k, v, 0x00u8, x_bytes, z_bytes)
+    v = std.crypto.hmac_sha256(k, v)
+    k = hmac_6979(k, v, 0x01u8, x_bytes, z_bytes)
+    v = std.crypto.hmac_sha256(k, v)
+
+    let result: [u64; 4] = loop {
+        let t: Vec<u8> = []
+        while t.len() < 32u64 {
+            v = std.crypto.hmac_sha256(k, v)
+            for i in 0..32u64 {
+                t.push(v[i])
+            }
+        }
+        let cand_bytes: [u8; 32] = [0u8; 32]
+        for i in 0..32u64 {
+            cand_bytes[i] = t[i]
+        }
+        let cand: [u64; 4] = scalar_from_bytes(cand_bytes)
+        if !is_zero_n(cand) && canonical_n(cand) {
+            break cand
+        }
+        let tmp: Vec<u8> = []
+        for i in 0..32u64 {
+            tmp.push(v[i])
+        }
+        tmp.push(0x00u8)
+        k = std.crypto.hmac_sha256(k, tmp)
+        v = std.crypto.hmac_sha256(k, v)
+    }
+    result
+}
+
+/// Sign a 32-byte message digest with an Ethereum secp256k1 private key.
+/// `v` is the recovery id plus 27; `s` is normalized to the low half of the group order.
+pub fn sign_digest(digest: [u8; 32], priv_key: [u8; 32]) -> Signature fails { InvalidPrivateKey, NotInvertible } {
+    let x: [u64; 4] = from_bytes_be(priv_key)
+    if !is_valid_scalar(x) {
+        fail InvalidPrivateKey {}
+    }
+    let z: [u64; 4] = reduce_n(scalar_from_bytes(digest))
+    let n: [u64; 4] = group_order()
+
+    let sig: Signature = loop {
+        let k: [u64; 4] = rfc6979_nonce(priv_key, digest)
+        let rp: JPoint = scalar_mul(k, generator())
+        let (rx, ry, valid) = to_affine(rp)
+        if !valid {
+            continue
+        }
+        let r: [u64; 4] = reduce_n(rx)
+        if is_zero_n(r) {
+            continue
+        }
+        let kinv: [u64; 4] = inv_mod_n(k)?
+        let s: [u64; 4] = mul_mod_n(kinv, add_mod_n(z, mul_mod_n(r, x)))
+        if is_zero_n(s) {
+            continue
+        }
+        let flipped: bool = lt(scalar_half_n(), s)
+        let s_final: [u64; 4] = if flipped { sub_mod_n(n, s) } else { s }
+        let parity: u8 = (ry[0] & 1u64).to_u8()
+        let v: u8 = if flipped { 27u8 + (1u8 - parity) } else { 27u8 + parity }
+        break Signature { r: r, s: s_final, v: v }
+    }
+    sig
+}
+
+/// Sign keccak256(message). This does NOT apply the Ethereum personal-sign prefix.
+pub fn sign_message(message: [u8], priv_key: [u8; 32]) -> Signature fails { InvalidPrivateKey, NotInvertible } {
+    let h: [u8; 32] = std.crypto.keccak256(message)
+    sign_digest(h, priv_key)?
+}
+
+/// Verify an ECDSA signature against a public key (x, y as 32-byte big-endian).
+pub fn verify_digest(digest: [u8; 32], sig: Signature, pub_x: [u8; 32], pub_y: [u8; 32]) -> bool {
+    let n: [u64; 4] = group_order()
+    if is_zero_n(sig.r) || is_zero_n(sig.s) || !lt(sig.r, n) || !lt(sig.s, n) {
+        return false
+    }
+    let z: [u64; 4] = reduce_n(scalar_from_bytes(digest))
+    let w: [u64; 4] = try {
+        inv_mod_n(sig.s)?
+    } catch {
+        NotInvertible { .. } => zero(),
+    }
+    if is_zero_n(w) {
+        return false
+    }
+    let u1: [u64; 4] = mul_mod_n(z, w)
+    let u2: [u64; 4] = mul_mod_n(sig.r, w)
+    let q: JPoint = point_from_affine(from_bytes_be(pub_x), from_bytes_be(pub_y))
+    let p: JPoint = point_add_public(scalar_mul(u1, generator()), scalar_mul(u2, q))
+    let (px, _, valid) = to_affine(p)
+    valid && eq(reduce_n(px), sig.r)
+}

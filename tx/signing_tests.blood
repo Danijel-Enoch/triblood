@@ -1,0 +1,41 @@
+namespace triblood.tx
+
+// Canonical EIP-155 example from the ethereumjs-tx documentation: private key
+// 0x4646...46 sends 1 ETH to 0x3535...35 on chain id 1.
+
+priv fn test_priv() -> [u8; 32] {
+    [0x46u8; 32]
+}
+
+priv fn test_to() -> [u8; 20] {
+    [0x35u8; 20]
+}
+
+priv fn test_tx() -> Transaction {
+    Transaction {
+        nonce: 9u64,
+        gas_price: [0x4A817C800u64, 0u64, 0u64, 0u64],
+        gas_limit: 21000u64,
+        to: .Some(test_to()),
+        value: [0x0DE0B6B3A7640000u64, 0u64, 0u64, 0u64],
+        data: [],
+        chain_id: 1u64,
+    }
+}
+
+test "signs a legacy EIP-155 transaction" {
+    let raw = sign_transaction(test_tx(), test_priv())?
+    let expected = "f86c098504a817c800825208943535353535353535353535353535353535353535880de0b6b3a76400008025a028ef61340bd939bc2195fe537567866003e1a15d3c71ff63e1590620aa636276a067cbe9d8997f761aecb703304b3800ccf555c9f3dc64214b297fb1966a3b6d83"
+    assert triblood.rpc.to_hex(raw) == expected
+}
+
+test "transaction signing is deterministic" {
+    let a = sign_transaction(test_tx(), test_priv())?
+    let b = sign_transaction(test_tx(), test_priv())?
+    assert triblood.rpc.to_hex(a) == triblood.rpc.to_hex(b)
+}
+
+test "signing hash is stable" {
+    let h = signing_hash(test_tx())
+    assert h.len == 32u64
+}

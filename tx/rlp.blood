@@ -1,0 +1,249 @@
+namespace triblood.tx
+
+/// Error returned when RLP data is malformed or non-canonical.
+pub struct RlpError {
+    pub at: u64
+    pub reason: str
+}
+
+/// Minimal big-endian byte representation of a u64 (empty for 0).
+priv fn rlp_minimal_be(value: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let started: bool = false
+    let shifts: [u64; 8] = [56u64, 48u64, 40u64, 32u64, 24u64, 16u64, 8u64, 0u64]
+    for i in 0..8u64 {
+        let b: u8 = ((value >> shifts[i]) & 0xFFu64).to_u8()
+        if b != 0u8 {
+            started = true
+        }
+        if started {
+            out.push(b)
+        }
+    }
+    out
+}
+
+/// Append every byte of `src` to `dst`.
+priv fn rlp_append(mut dst: Vec<u8>, src: [u8]) {
+    for i in 0..src.len() {
+        dst.push(src[i])
+    }
+}
+
+/// Parse a big-endian long-form length at `start` with `count` bytes.
+priv fn rlp_parse_long_length(data: [u8], start: u64, count: u64, at: u64) -> u64 fails { RlpError } {
+    if count == 0u64 || count > 8u64 {
+        fail RlpError { at: at, reason: "invalid length-of-length" }
+    }
+    if start > data.len() || count > data.len() - start {
+        fail RlpError { at: at, reason: "truncated length" }
+    }
+    let first: u8 = data[start]
+    if first == 0u8 {
+        fail RlpError { at: at, reason: "non-minimal length encoding" }
+    }
+    let length: u64 = 0u64
+    for i in 0..count {
+        if length > 0x00FFFFFFFFFFFFFFu64 {
+            fail RlpError { at: at, reason: "length too large" }
+        }
+        length = (length << 8u64) | data[start + i].to_u64()
+    }
+    length
+}
+
+/// Encode a byte string with RLP.
+pub fn encode_bytes(data: [u8]) -> Vec<u8> {
+    let n: u64 = data.len()
+    let out: Vec<u8> = []
+    if n == 1u64 && data[0] < 0x80u8 {
+        out.push(data[0])
+        return out
+    }
+    if n <= 55u64 {
+        out.push(0x80u8 + n.to_u8())
+        rlp_append(mut out, data)
+        return out
+    }
+    let len_bytes: Vec<u8> = rlp_minimal_be(n)
+    out.push(0xb7u8 + len_bytes.len().to_u8())
+    rlp_append(mut out, len_bytes)
+    rlp_append(mut out, data)
+    out
+}
+
+/// Encode a u64 as a minimal big-endian RLP integer.
+pub fn encode_u64(value: u64) -> Vec<u8> {
+    encode_bytes(rlp_minimal_be(value))
+}
+
+/// Encode a 256-bit unsigned integer ([u64; 4] little-endian limbs) with RLP.
+pub fn encode_u256(value: [u64; 4]) -> Vec<u8> {
+    let be: [u8; 32] = triblood.crypto.to_bytes_be(value)
+    let start: u64 = 0u64
+    while start < 32u64 && be[start] == 0u8 {
+        start += 1u64
+    }
+    let trimmed: Vec<u8> = []
+    for i in start..32u64 {
+        trimmed.push(be[i])
+    }
+    encode_bytes(trimmed)
+}
+
+/// Wrap an already-concatenated list payload as an RLP list.
+pub fn encode_list(payload: [u8]) -> Vec<u8> {
+    let n: u64 = payload.len()
+    let out: Vec<u8> = []
+    if n <= 55u64 {
+        out.push(0xc0u8 + n.to_u8())
+        rlp_append(mut out, payload)
+        return out
+    }
+    let len_bytes: Vec<u8> = rlp_minimal_be(n)
+    out.push(0xf7u8 + len_bytes.len().to_u8())
+    rlp_append(mut out, len_bytes)
+    rlp_append(mut out, payload)
+    out
+}
+
+/// Concatenate encoded parts in order.
+pub fn concat_parts(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..parts.len() {
+        for j in 0..parts[i].len() {
+            out.push(parts[i][j])
+        }
+    }
+    out
+}
+
+/// Encode UTF-8 text as an RLP byte string.
+pub fn encode_string(s: str) -> Vec<u8> {
+    encode_bytes(s)
+}
+
+/// Decode one RLP byte string starting at `at`, returning its payload and next offset.
+pub fn decode_bytes(data: [u8], at: u64) -> (Vec<u8>, u64) fails { RlpError } {
+    let n: u64 = data.len()
+    if at >= n {
+        fail RlpError { at: at, reason: "offset out of range" }
+    }
+    let prefix: u8 = data[at]
+    let out: Vec<u8> = []
+    if prefix < 0x80u8 {
+        out.push(prefix)
+        return (out, at + 1u64)
+    }
+    if prefix <= 0xb7u8 {
+        let length: u64 = (prefix - 0x80u8).to_u64()
+        let start: u64 = at + 1u64
+        if start > n || length > n - start {
+            fail RlpError { at: at, reason: "length exceeds input" }
+        }
+        if length == 1u64 && data[start] < 0x80u8 {
+            fail RlpError { at: at, reason: "non-canonical single byte string" }
+        }
+        for i in 0..length {
+            out.push(data[start + i])
+        }
+        return (out, start + length)
+    }
+    if prefix > 0xbfu8 {
+        fail RlpError { at: at, reason: "list where byte string expected" }
+    }
+    let count: u64 = (prefix - 0xb7u8).to_u64()
+    let length: u64 = rlp_parse_long_length(data, at + 1u64, count, at)?
+    if length <= 55u64 {
+        fail RlpError { at: at, reason: "non-canonical long string form" }
+    }
+    let start: u64 = at + 1u64 + count
+    if start > n || length > n - start {
+        fail RlpError { at: at, reason: "length exceeds input" }
+    }
+    for i in 0..length {
+        out.push(data[start + i])
+    }
+    (out, start + length)
+}
+
+/// Decode one canonical RLP integer into a u64.
+pub fn decode_u64(data: [u8], at: u64) -> (u64, u64) fails { RlpError } {
+    let (payload, next) = decode_bytes(data, at)?
+    let n: u64 = payload.len()
+    if n > 8u64 {
+        fail RlpError { at: at, reason: "integer exceeds 64 bits" }
+    }
+    if n > 0u64 && payload[0] == 0u8 {
+        fail RlpError { at: at, reason: "non-canonical integer leading zero" }
+    }
+    let value: u64 = 0u64
+    for i in 0..n {
+        value = (value << 8u64) | payload[i].to_u64()
+    }
+    (value, next)
+}
+
+/// Decode one RLP list starting at `at`, returning its concatenated payload and next offset.
+pub fn decode_list(data: [u8], at: u64) -> (Vec<u8>, u64) fails { RlpError } {
+    let n: u64 = data.len()
+    if at >= n {
+        fail RlpError { at: at, reason: "offset out of range" }
+    }
+    let prefix: u8 = data[at]
+    if prefix < 0xc0u8 {
+        fail RlpError { at: at, reason: "byte string where list expected" }
+    }
+    let out: Vec<u8> = []
+    if prefix <= 0xf7u8 {
+        let length: u64 = (prefix - 0xc0u8).to_u64()
+        let start: u64 = at + 1u64
+        if start > n || length > n - start {
+            fail RlpError { at: at, reason: "length exceeds input" }
+        }
+        for i in 0..length {
+            out.push(data[start + i])
+        }
+        return (out, start + length)
+    }
+    let count: u64 = (prefix - 0xf7u8).to_u64()
+    let length: u64 = rlp_parse_long_length(data, at + 1u64, count, at)?
+    if length <= 55u64 {
+        fail RlpError { at: at, reason: "non-canonical long list form" }
+    }
+    let start: u64 = at + 1u64 + count
+    if start > n || length > n - start {
+        fail RlpError { at: at, reason: "length exceeds input" }
+    }
+    for i in 0..length {
+        out.push(data[start + i])
+    }
+    (out, start + length)
+}
+
+/// Decode a single RLP byte string that must consume all of `data`.
+pub fn decode_whole_bytes(data: [u8]) -> Vec<u8> fails { RlpError } {
+    let (payload, next) = decode_bytes(data, 0u64)?
+    if next != data.len() {
+        fail RlpError { at: next, reason: "trailing bytes" }
+    }
+    payload
+}
+
+/// Decode a single RLP u64 that must consume all of `data`.
+pub fn decode_whole_u64(data: [u8]) -> u64 fails { RlpError } {
+    let (value, next) = decode_u64(data, 0u64)?
+    if next != data.len() {
+        fail RlpError { at: next, reason: "trailing bytes" }
+    }
+    value
+}
+
+/// Decode a single RLP list payload that must consume all of `data`.
+pub fn decode_whole_list(data: [u8]) -> Vec<u8> fails { RlpError } {
+    let (payload, next) = decode_list(data, 0u64)?
+    if next != data.len() {
+        fail RlpError { at: next, reason: "trailing bytes" }
+    }
+    payload
+}

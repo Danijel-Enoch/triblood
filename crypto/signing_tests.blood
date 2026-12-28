@@ -1,0 +1,59 @@
+namespace triblood.crypto
+
+// RFC 6979 for secp256k1 (computed by a Go reference implementation, as
+// published in the python-ecdsa test suite). Private key 1, message
+// "Satoshi Nakamoto", expected deterministic nonce
+// 0x8f8a276c19f4149656b280621e358cce24f5f52542772691ee69063b74f15d15.
+
+priv fn test_digest() -> [u8; 32] {
+    [0xa0u8, 0xdcu8, 0x65u8, 0xffu8, 0xcau8, 0x79u8, 0x98u8, 0x73u8,
+     0xcbu8, 0xeau8, 0x0au8, 0xc2u8, 0x74u8, 0x01u8, 0x5bu8, 0x95u8,
+     0x26u8, 0x50u8, 0x5du8, 0xaau8, 0xaeu8, 0xd3u8, 0x85u8, 0x15u8,
+     0x54u8, 0x25u8, 0xf7u8, 0x33u8, 0x77u8, 0x04u8, 0x88u8, 0x3eu8]
+}
+
+priv fn test_priv() -> [u8; 32] {
+    let b: [u8; 32] = [0u8; 32]
+    b[31] = 1u8
+    b
+}
+
+priv fn k_expected() -> [u64; 4] {
+    [0xEE69063B74F15D15u64, 0x24F5F52542772691u64, 0x56B280621E358CCEu64, 0x8F8A276C19F41496u64]
+}
+
+test "rfc6979 nonce matches the secp256k1 vector" {
+    assert eq(rfc6979_nonce(test_priv(), test_digest()), k_expected())
+}
+
+test "signature recovery id is 27 or 28" {
+    let sig = sign_digest(test_digest(), test_priv())?
+    assert sig.v == 27u8 || sig.v == 28u8
+}
+
+test "signatures use low-s" {
+    let sig = sign_digest(test_digest(), test_priv())?
+    assert !lt(scalar_half_n(), sig.s)
+}
+
+test "verify_digest accepts a valid signature" {
+    let sig = sign_digest(test_digest(), test_priv())?
+    let (px, py) = public_key_bytes(test_priv())?
+    assert verify_digest(test_digest(), sig, px, py)
+}
+
+test "verify_digest rejects a tampered signature" {
+    let sig = sign_digest(test_digest(), test_priv())?
+    let (px, py) = public_key_bytes(test_priv())?
+    let bad = Signature { r: sig.r, s: add_mod_n(sig.s, one()), v: sig.v }
+    assert verify_digest(test_digest(), sig, px, py)
+    assert !verify_digest(test_digest(), bad, px, py)
+}
+
+test "verify_digest rejects a different digest" {
+    let sig = sign_digest(test_digest(), test_priv())?
+    let (px, py) = public_key_bytes(test_priv())?
+    let d: [u8; 32] = test_digest()
+    d[0] = d[0] + 1u8
+    assert !verify_digest(d, sig, px, py)
+}

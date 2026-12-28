@@ -1,0 +1,268 @@
+namespace triblood.tx
+
+priv fn rlp_t_same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn rlp_t_fails_bytes(data: [u8], at: u64) -> bool {
+    let r: u64 = try {
+        let _ = decode_bytes(data, at)?
+        0u64
+    } catch {
+        RlpError { .. } => 1u64,
+    }
+    r == 1u64
+}
+
+priv fn rlp_t_fails_u64(data: [u8], at: u64) -> bool {
+    let r: u64 = try {
+        let _ = decode_u64(data, at)?
+        0u64
+    } catch {
+        RlpError { .. } => 1u64,
+    }
+    r == 1u64
+}
+
+priv fn rlp_t_fails_list(data: [u8], at: u64) -> bool {
+    let r: u64 = try {
+        let _ = decode_list(data, at)?
+        0u64
+    } catch {
+        RlpError { .. } => 1u64,
+    }
+    r == 1u64
+}
+
+priv fn rlp_t_bytes_reason(data: [u8], at: u64) -> str {
+    try {
+        let _ = decode_bytes(data, at)?
+        "no-failure"
+    } catch {
+        RlpError { reason, .. } => reason,
+    }
+}
+
+priv fn rlp_t_list_reason(data: [u8], at: u64) -> str {
+    try {
+        let _ = decode_list(data, at)?
+        "no-failure"
+    } catch {
+        RlpError { reason, .. } => reason,
+    }
+}
+
+test "rlp encodes canonical byte string vectors" {
+    let empty: Vec<u8> = []
+    assert rlp_t_same(encode_bytes(empty), [0x80u8])
+    assert rlp_t_same(encode_bytes(""), [0x80u8])
+    assert rlp_t_same(encode_bytes("dog"), [0x83u8, 0x64u8, 0x6fu8, 0x67u8])
+    assert rlp_t_same(encode_string("dog"), [0x83u8, 0x64u8, 0x6fu8, 0x67u8])
+    assert rlp_t_same(encode_bytes([0x0fu8]), [0x0fu8])
+    assert rlp_t_same(encode_bytes([0x80u8]), [0x81u8, 0x80u8])
+}
+
+test "rlp encodes cat plus dog list vector" {
+    let parts: Vec<Vec<u8>> = []
+    parts.push(encode_bytes("cat"))
+    parts.push(encode_bytes("dog"))
+    let payload: Vec<u8> = concat_parts(parts)
+    let enc: Vec<u8> = encode_list(payload)
+    assert rlp_t_same(enc, [0xc8u8, 0x83u8, 0x63u8, 0x61u8, 0x74u8, 0x83u8, 0x64u8, 0x6fu8, 0x67u8])
+    let decoded: Vec<u8> = decode_whole_list(enc)?
+    assert rlp_t_same(decoded, payload)
+    let (cat, next1) = decode_bytes(decoded, 0u64)?
+    assert rlp_t_same(cat, "cat")
+    assert next1 == 4u64
+    let (dog, next2) = decode_bytes(decoded, next1)?
+    assert rlp_t_same(dog, "dog")
+    assert next2 == 8u64
+}
+
+test "rlp encodes canonical u64 vectors" {
+    assert rlp_t_same(encode_u64(0u64), [0x80u8])
+    assert rlp_t_same(encode_u64(15u64), [0x0fu8])
+    assert rlp_t_same(encode_u64(1024u64), [0x82u8, 0x04u8, 0x00u8])
+    assert rlp_t_same(encode_u64(0x0400u64), [0x82u8, 0x04u8, 0x00u8])
+    assert rlp_t_same(encode_u64(0x7fu64), [0x7fu8])
+    assert rlp_t_same(encode_u64(0x80u64), [0x81u8, 0x80u8])
+    assert rlp_t_same(encode_u64(0xffffffffffffffffu64), [0x88u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8])
+}
+
+test "rlp encodes nested list vectors" {
+    let empty: Vec<u8> = []
+    let a: Vec<u8> = encode_list(empty)
+    assert rlp_t_same(a, [0xc0u8])
+    let b: Vec<u8> = encode_list(a)
+    assert rlp_t_same(b, [0xc1u8, 0xc0u8])
+    let parts3: Vec<Vec<u8>> = []
+    let a_copy: Vec<u8> = a.clone()
+    let b_copy: Vec<u8> = b.clone()
+    parts3.push(a_copy)
+    parts3.push(b_copy)
+    let c: Vec<u8> = encode_list(concat_parts(parts3))
+    assert rlp_t_same(c, [0xc3u8, 0xc0u8, 0xc1u8, 0xc0u8])
+    let outer_parts: Vec<Vec<u8>> = []
+    outer_parts.push(a)
+    outer_parts.push(b)
+    outer_parts.push(c)
+    let outer: Vec<u8> = encode_list(concat_parts(outer_parts))
+    assert rlp_t_same(outer, [0xc7u8, 0xc0u8, 0xc1u8, 0xc0u8, 0xc3u8, 0xc0u8, 0xc1u8, 0xc0u8])
+    let payload: Vec<u8> = decode_whole_list(outer)?
+    assert rlp_t_same(payload, [0xc0u8, 0xc1u8, 0xc0u8, 0xc3u8, 0xc0u8, 0xc1u8, 0xc0u8])
+}
+
+test "rlp encodes and decodes a 56-byte string" {
+    let s: str = ""
+    for i in 0..56u64 {
+        s.push("a")
+    }
+    let enc: Vec<u8> = encode_bytes(s)
+    assert enc.len() == 58u64
+    assert enc[0] == 0xb8u8
+    assert enc[1] == 0x38u8
+    for i in 0..56u64 {
+        assert enc[2u64 + i] == 0x61u8
+    }
+    let dec: Vec<u8> = decode_whole_bytes(enc)?
+    assert dec.len() == 56u64
+    for i in 0..56u64 {
+        assert dec[i] == 0x61u8
+    }
+}
+
+test "rlp encodes and decodes a 56-byte list payload" {
+    let payload: Vec<u8> = []
+    for i in 0..56u64 {
+        payload.push(0x61u8)
+    }
+    let enc: Vec<u8> = encode_list(payload)
+    assert enc.len() == 58u64
+    assert enc[0] == 0xf8u8
+    assert enc[1] == 0x38u8
+    let dec: Vec<u8> = decode_whole_list(enc)?
+    assert rlp_t_same(dec, payload)
+}
+
+test "rlp encodes canonical u256 vectors" {
+    let zero: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    assert rlp_t_same(encode_u256(zero), [0x80u8])
+    let one: [u64; 4] = [1u64, 0u64, 0u64, 0u64]
+    assert rlp_t_same(encode_u256(one), [0x01u8])
+    let b256: [u64; 4] = [0x100u64, 0u64, 0u64, 0u64]
+    assert rlp_t_same(encode_u256(b256), [0x82u8, 0x01u8, 0x00u8])
+    let big: [u64; 4] = [0x0102030405060708u64, 0x1112131415161718u64, 0u64, 0u64]
+    let enc: Vec<u8> = encode_u256(big)
+    assert enc.len() == 17u64
+    assert enc[0] == 0x90u8
+    let expected: [u8; 16] = [
+        0x11u8, 0x12u8, 0x13u8, 0x14u8, 0x15u8, 0x16u8, 0x17u8, 0x18u8,
+        0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8,
+    ]
+    let dec: Vec<u8> = decode_whole_bytes(enc)?
+    assert rlp_t_same(dec, expected)
+    let reenc: Vec<u8> = encode_bytes(dec)
+    assert rlp_t_same(reenc, enc)
+}
+
+test "rlp decodes u64 round trips" {
+    assert decode_whole_u64(encode_u64(0u64))? == 0u64
+    assert decode_whole_u64(encode_u64(15u64))? == 15u64
+    assert decode_whole_u64(encode_u64(1024u64))? == 1024u64
+    assert decode_whole_u64([0x80u8])? == 0u64
+    assert decode_whole_u64([0x0fu8])? == 15u64
+    assert decode_whole_u64([0x81u8, 0x80u8])? == 128u64
+    assert decode_whole_u64([0x88u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8])? == 0xffffffffffffffffu64
+}
+
+test "rlp decodes sequential items with offsets" {
+    let parts: Vec<Vec<u8>> = []
+    parts.push(encode_bytes("cat"))
+    parts.push(encode_u64(15u64))
+    parts.push(encode_bytes(""))
+    let data: Vec<u8> = concat_parts(parts)
+    let (cat, next1) = decode_bytes(data, 0u64)?
+    assert rlp_t_same(cat, "cat")
+    assert next1 == 4u64
+    let (v, next2) = decode_u64(data, next1)?
+    assert v == 15u64
+    assert next2 == 5u64
+    let (empty, next3) = decode_bytes(data, next2)?
+    assert empty.len() == 0u64
+    assert next3 == 6u64
+    assert next3 == data.len()
+}
+
+test "rlp rejects malformed and non-canonical byte strings" {
+    let empty: Vec<u8> = []
+    assert rlp_t_fails_bytes([0x80u8], 1u64)
+    assert rlp_t_fails_bytes(empty, 0u64)
+    assert rlp_t_fails_bytes([0x83u8, 0x64u8, 0x6fu8], 0u64)
+    assert rlp_t_fails_bytes([0xb8u8], 0u64)
+    assert rlp_t_fails_bytes([0xb8u8, 0x01u8, 0x61u8], 0u64)
+    assert rlp_t_fails_bytes([0xb9u8, 0x00u8, 0x38u8], 0u64)
+    assert rlp_t_fails_bytes([0x81u8, 0x05u8], 0u64)
+    assert rlp_t_fails_bytes([0xc1u8, 0xc0u8], 0u64)
+    assert rlp_t_bytes_reason([0xc1u8, 0xc0u8], 0u64) == "list where byte string expected"
+    assert rlp_t_fails_bytes([0xbfu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8], 0u64)
+}
+
+test "rlp rejects malformed and non-canonical integers" {
+    assert rlp_t_fails_u64([0x82u8, 0x00u8, 0x01u8], 0u64)
+    assert rlp_t_fails_u64([0x89u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8, 0x09u8], 0u64)
+    assert rlp_t_fails_u64([0xc0u8], 0u64)
+    assert rlp_t_fails_u64([0x83u8, 0x00u8, 0x02u8, 0x03u8], 0u64)
+    assert rlp_t_fails_u64([0x83u8, 0x01u8, 0x02u8], 0u64)
+}
+
+test "rlp rejects malformed and non-canonical lists" {
+    let empty: Vec<u8> = []
+    assert rlp_t_fails_list(empty, 0u64)
+    assert rlp_t_fails_list([0x80u8], 0u64)
+    assert rlp_t_list_reason([0x80u8], 0u64) == "byte string where list expected"
+    assert rlp_t_fails_list([0xc2u8, 0x80u8], 0u64)
+    assert rlp_t_fails_list([0xf8u8, 0x01u8, 0x80u8], 0u64)
+    assert rlp_t_fails_list([0xf9u8, 0x00u8, 0x38u8], 0u64)
+    assert rlp_t_fails_list([0xf8u8], 0u64)
+}
+
+test "rlp whole decoders reject trailing bytes" {
+    let trailing: Vec<u8> = [0x80u8, 0x80u8]
+    let bad_bytes: u64 = try {
+        let _ = decode_whole_bytes(trailing)?
+        0u64
+    } catch {
+        RlpError { .. } => 1u64,
+    }
+    assert bad_bytes == 1u64
+    let bad_u64: u64 = try {
+        let _ = decode_whole_u64(trailing)?
+        0u64
+    } catch {
+        RlpError { .. } => 1u64,
+    }
+    assert bad_u64 == 1u64
+    let bad_list: u64 = try {
+        let _ = decode_whole_list(trailing)?
+        0u64
+    } catch {
+        RlpError { .. } => 1u64,
+    }
+    assert bad_list == 1u64
+    let empty: Vec<u8> = []
+    let bad_empty: u64 = try {
+        let _ = decode_whole_bytes(empty)?
+        0u64
+    } catch {
+        RlpError { .. } => 1u64,
+    }
+    assert bad_empty == 1u64
+}

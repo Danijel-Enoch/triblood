@@ -1,0 +1,114 @@
+namespace triblood.crypto
+
+// Arithmetic modulo the secp256k1 group order
+// N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141.
+// All inputs to add_mod_n/sub_mod_n/mul_mod_n/pow_mod_n/inv_mod_n are expected
+// canonical in [0, N). Since N > 2^255, any 256-bit value is < 2N, so a single
+// subtraction of N reduces it.
+
+pub struct NotInvertible {}
+
+pub fn is_zero_n(a: [u64; 4]) -> bool {
+    is_zero(a)
+}
+
+pub fn canonical_n(a: [u64; 4]) -> bool {
+    lt(a, group_order())
+}
+
+// 2^256 - N, used to fold a carry out of 256 bits when adding modulo N.
+fn scalar_delta() -> [u64; 4] {
+    [0x402da1732fc9bebfu64, 0x4551231950b75fc4u64, 0x0000000000000001u64, 0x0000000000000000u64]
+}
+
+pub fn scalar_n_minus_2() -> [u64; 4] {
+    let (r, _) = sub(group_order(), [2u64, 0u64, 0u64, 0u64])
+    r
+}
+
+/// floor(N / 2); low-s normalization keeps s in [1, scalar_half_n()].
+pub fn scalar_half_n() -> [u64; 4] {
+    [0xdfe92f46681b20a0u64, 0x5d576e7357a4501du64, 0xffffffffffffffffu64, 0x7fffffffffffffffu64]
+}
+
+/// Reduce an arbitrary 256-bit value into [0, N).
+pub fn reduce_n(a: [u64; 4]) -> [u64; 4] {
+    let n: [u64; 4] = group_order()
+    if !lt(a, n) {
+        let (r, _) = sub(a, n)
+        return r
+    }
+    a
+}
+
+pub fn add_mod_n(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    let n: [u64; 4] = group_order()
+    let (s, carry) = add(a, b)
+    if carry {
+        let d: [u64; 4] = scalar_delta()
+        let (r, _) = add(s, d)
+        return r
+    }
+    if !lt(s, n) {
+        let (r, _) = sub(s, n)
+        return r
+    }
+    s
+}
+
+pub fn sub_mod_n(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    let n: [u64; 4] = group_order()
+    if lt(a, b) {
+        let (nb, _) = sub(n, b)
+        let (r, _) = add(a, nb)
+        return r
+    }
+    let (r, _) = sub(a, b)
+    r
+}
+
+/// Double-and-add multiplication modulo N.
+pub fn mul_mod_n(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    let result: [u64; 4] = zero()
+    let cur: [u64; 4] = reduce_n(a)
+    let m: [u64; 4] = reduce_n(b)
+    for i in 0..256u64 {
+        let limb: u64 = i / 64u64
+        let bit: u64 = (m[limb] >> (i % 64u64)) & 1u64
+        if bit == 1u64 {
+            result = add_mod_n(result, cur)
+        }
+        cur = add_mod_n(cur, cur)
+    }
+    result
+}
+
+pub fn pow_mod_n(base: [u64; 4], exp: [u64; 4]) -> [u64; 4] {
+    let result: [u64; 4] = one()
+    let b: [u64; 4] = reduce_n(base)
+    for i in 0..256u64 {
+        let limb: u64 = i / 64u64
+        let bit: u64 = (exp[limb] >> (i % 64u64)) & 1u64
+        if bit == 1u64 {
+            result = mul_mod_n(result, b)
+        }
+        b = mul_mod_n(b, b)
+    }
+    result
+}
+
+/// Multiplicative inverse modulo N via Fermat's little theorem, a^(N-2).
+pub fn inv_mod_n(a: [u64; 4]) -> [u64; 4] fails { NotInvertible } {
+    if is_zero(a) {
+        fail NotInvertible {}
+    }
+    pow_mod_n(a, scalar_n_minus_2())
+}
+
+pub fn scalar_to_bytes(a: [u64; 4]) -> [u8; 32] {
+    to_bytes_be(a)
+}
+
+pub fn scalar_from_bytes(b: [u8; 32]) -> [u64; 4] {
+    from_bytes_be(b)
+}

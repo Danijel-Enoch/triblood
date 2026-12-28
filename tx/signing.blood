@@ -1,0 +1,51 @@
+namespace triblood.tx
+
+/// Build the EIP-155 signing payload:
+/// RLP([nonce, gas_price, gas_limit, to, value, data, chain_id, 0, 0]).
+priv fn signing_payload(tx: Transaction) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = []
+    parts.push(encode_u64(tx.nonce))
+    parts.push(encode_u256(tx.gas_price))
+    parts.push(encode_u64(tx.gas_limit))
+    match tx.to {
+        .Some(addr) => parts.push(encode_bytes(addr)),
+        .None => parts.push(encode_bytes("")),
+    }
+    parts.push(encode_u256(tx.value))
+    parts.push(encode_bytes(tx.data))
+    parts.push(encode_u64(tx.chain_id))
+    parts.push(encode_u64(0u64))
+    parts.push(encode_u64(0u64))
+    encode_list(concat_parts(parts))
+}
+
+/// keccak256 of the EIP-155 signing payload (the digest to sign).
+pub fn signing_hash(tx: Transaction) -> [u8; 32] {
+    std.crypto.keccak256(signing_payload(tx))
+}
+
+/// Sign a transaction and return the raw RLP-encoded signed transaction bytes.
+pub fn sign_transaction(tx: Transaction, priv_key: [u8; 32]) -> Vec<u8>
+    fails { triblood.crypto.InvalidPrivateKey, triblood.crypto.NotInvertible }
+{
+    let payload: Vec<u8> = signing_payload(tx)
+    let hash: [u8; 32] = std.crypto.keccak256(payload)
+    let sig: triblood.crypto.Signature = triblood.crypto.sign_digest(hash, priv_key)?
+    let rec_id: u8 = sig.v - 27u8
+    let v: u64 = tx.chain_id * 2u64 + 35u64 + rec_id.to_u64()
+
+    let parts: Vec<Vec<u8>> = []
+    parts.push(encode_u64(tx.nonce))
+    parts.push(encode_u256(tx.gas_price))
+    parts.push(encode_u64(tx.gas_limit))
+    match tx.to {
+        .Some(addr) => parts.push(encode_bytes(addr)),
+        .None => parts.push(encode_bytes("")),
+    }
+    parts.push(encode_u256(tx.value))
+    parts.push(encode_bytes(tx.data))
+    parts.push(encode_u64(v))
+    parts.push(encode_u256(sig.r))
+    parts.push(encode_u256(sig.s))
+    encode_list(concat_parts(parts))
+}
