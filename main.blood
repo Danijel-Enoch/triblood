@@ -1,0 +1,19 @@
+namespace triblood
+
+struct Address { raw: [u8; 20] }
+struct BlockNumber { raw: u64 }
+struct Hash { raw: [u8; 32] }
+
+const INFURA_PROJECT_ID: str = "YOUR_INFURA_PROJECT_ID"
+
+fn greet() -> str {
+    "hello from triblood_ethers\n"
+}
+
+fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(greet())?
+}
+
+test "greets" {
+    assert greet() == "hello from triblood_ethers\n"
+}
