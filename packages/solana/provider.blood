@@ -81,7 +81,10 @@ fn call_cursor(json: [u8]) -> std.json.Cursor from { json } fails { RpcError, st
         },
         .None => {},
     }
-    match cur.opt_field("result")? {
+    // `get_field` rather than `opt_field`: a JSON null result is an answer
+    // ("not mined yet", "no such account"), not a missing field, and the
+    // caller decides what it means.
+    match cur.get_field("result")? {
         .Some(result) => result,
         .None => fail RpcError { message: "missing result" },
     }

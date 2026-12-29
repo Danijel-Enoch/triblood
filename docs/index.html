@@ -159,10 +159,18 @@ const raw = tb.signTransaction(privateKey, {
 }</code></pre>
 
   <h2>Checked, not claimed</h2>
-  <p>128 Blood test blocks pin expected values produced with ethers v6 and the official BIP-39, EIP-55, EIP-155, EIP-712 and RFC 8032 vectors, and read Ethereum and Solana mainnet live. A further 29 checks run the WebAssembly build beside ethers from JavaScript: addresses, <code>personal_sign</code> and recovery, phrases and accounts, ABI encoding and decoding, legacy and EIP-1559 transactions, EIP-712 digests, and an ERC-2612 permit.</p>
+  <p>129 Blood test blocks pin expected values produced with ethers v6 and the official BIP-39, EIP-55, EIP-155, EIP-712 and RFC 8032 vectors, and read Ethereum and Solana mainnet live. A further 29 checks run the WebAssembly build beside ethers from JavaScript: addresses, <code>personal_sign</code> and recovery, phrases and accounts, ABI encoding and decoding, legacy and EIP-1559 transactions, EIP-712 digests, and an ERC-2612 permit.</p>
+  <p>The write path runs end to end against a local node forking mainnet — fill, sign, broadcast, receipt, log decode — including a real USDC transfer and approval:</p>
+<pre><code>sent 1.5 ETH: 0xd4f53d5ce8b110ebe0e25fc6ebfbe3b14fb58602bfa2062c57bffd8ff0b037fb
+  status 1, gas 21000, block 26735554
+  recipient: 5.732916615546989297 -&gt; 7.232916615546989297 ETH
+transferred 25 USDC: 0x270d17422dd2c898a7fa3296fd15dfb1cc3153fd0366004442dbcdde3b9c7fee
+  status 1, gas 45160, logs 1
+  Transfer 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266 -&gt; 0x1234567890AbcdEF1234567890aBcdef12345678: 25.0 USDC
+approved: status 1, allowance 25.0 USDC</code></pre>
 
   <h2>Before you depend on it</h2>
-  <p class="warn">Signing is verified against ethers byte-for-byte, but no transaction from this library has been broadcast on chain: that needs a funded key. Solana is read-only. The pure-Blood u256 and secp256k1 code is not constant-time, and Blood's own cryptography is early pre-alpha and unaudited — don't trust it with funds you cannot lose. The demos and live tests hit rate-limited public endpoints.</p>
+  <p class="warn">Signing is verified against ethers byte-for-byte and writes run end to end against a forked local node, but nothing has been broadcast to a public network. Solana is read-only. The pure-Blood u256 and secp256k1 code is not constant-time, and Blood's own cryptography is early pre-alpha and unaudited — don't trust it with funds you cannot lose. The demos and live tests hit rate-limited public endpoints.</p>
 
   <footer>
     MIT licensed. Built with the Blood toolchain 0.0.26.

@@ -158,6 +158,53 @@ signed transfer: 0x6d05d96bebf04e2397981483a200992340f0b9503b2adb237d329a21a011b
 > `https://solana-rpc.publicnode.com` and, for Solana token reads,
 > `https://api.mainnet-beta.solana.com`.
 
+### Writes, against a local node
+
+[`packages/demo/anvil.blood`](packages/demo/anvil.blood) runs the whole write
+path: send ether, wait for the receipt, transfer and approve a real ERC-20, and
+decode the `Transfer` log out of the receipt. Start a forked node, fund the test
+account with USDC, then run it:
+
+```bash
+anvil --fork-url https://ethereum-rpc.publicnode.com --port 8545
+
+SLOT=$(cast index address 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266 9)
+cast rpc anvil_setStorageAt 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48 "$SLOT" \
+    0x000000000000000000000000000000000000000000000000000000003b9aca00 \
+    --rpc-url http://127.0.0.1:8545
+
+blood run triblood.demo.anvil.main
+```
+
+```
+wallet: 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
+chain 1, block 26735553
+sent 1.5 ETH: 0xd4f53d5ce8b110ebe0e25fc6ebfbe3b14fb58602bfa2062c57bffd8ff0b037fb
+  status 1, gas 21000, block 26735554
+  recipient: 5.732916615546989297 -> 7.232916615546989297 ETH
+USDC balance: 975.0
+transferred 25 USDC: 0x270d17422dd2c898a7fa3296fd15dfb1cc3153fd0366004442dbcdde3b9c7fee
+  status 1, gas 45160, logs 1
+  Transfer 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266 -> 0x1234567890AbcdEF1234567890aBcdef12345678: 25.0 USDC
+  sender now 950.0, recipient 353.3
+approved: status 1, allowance 25.0 USDC
+```
+
+A local node speaks cleartext HTTP on a private address, and Blood's HTTP
+client refuses both by default. Configure the reactor layer instead of
+`http.Client.Host`:
+
+```blood
+let config: http.ClientReactorConfig = http.ClientReactorConfig.default()
+    .with_allow_http(true)
+    .with_allow_private_ips(true)
+provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+provide { http.Client.Reactor(config) } {
+    // ...
+}
+}
+```
+
 ## Tests
 
 128 test blocks. The signing and encoding ones pin expected values produced
@@ -193,7 +240,7 @@ triblood/
 ## Current limitations
 
 - **Not constant-time, not audited.** The pure-Blood u256 and secp256k1 code avoids overflow traps with wrapping ops but is not hardened against timing side channels, and Blood's own cryptography is early pre-alpha and unaudited. Do not trust it with funds you cannot lose.
-- **Writes are untested on chain.** Signing is verified byte-for-byte against ethers, and `eth_sendRawTransaction` is wired up, but no transaction from this library has been broadcast: that needs a funded key.
+- **Writes are exercised on a forked local node, not on a public chain.** The full path (fill, sign, broadcast, receipt, log decode) runs against anvil forking mainnet, including a real USDC transfer and approval. Nothing has been broadcast to a public network.
 - **Solana is read-only.** Keys, signatures and reads work; transaction building does not exist yet.
 - **No pooling, timeouts or retries** in either provider, and no WebSocket subscriptions.
 - **Public RPC endpoints** with rate limits and no availability guarantee. `https://solana-rpc.publicnode.com` refuses indexed (token) requests.

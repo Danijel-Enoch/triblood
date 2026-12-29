@@ -1,0 +1,87 @@
+/// End-to-end writes against a local node. Start one first:
+///
+///     anvil --fork-url https://ethereum-rpc.publicnode.com --port 8545
+///     SLOT=$(cast index address 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266 9)
+///     cast rpc anvil_setStorageAt 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48 "$SLOT" \
+///         0x000000000000000000000000000000000000000000000000000000003b9aca00 \
+///         --rpc-url http://127.0.0.1:8545
+///
+/// then `blood run triblood.demo.anvil.main`.
+namespace triblood.demo.anvil
+
+fn anvil_key() -> str {
+    "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+}
+
+pub fn main() needs { std.sys.Stdio } fails {
+    std.sys.IoError,
+    http.ClientError,
+    http.InvalidHeader,
+    triblood.rpc.RpcError,
+    std.json.Bad,
+    triblood.rpc.InvalidHex,
+    triblood.abi.Error,
+    std.Malformed,
+    std.Overflow,
+    triblood.crypto.InvalidPrivateKey,
+    triblood.crypto.NotInvertible,
+    triblood.utils.InvalidAddress,
+} {
+    let url: str = "http://127.0.0.1:8545"
+    let usdc: [u8; 20] = triblood.utils.get_address("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48")?
+    // A plain address with no code: anvil's own accounts can carry an EIP-7702
+    // delegation from the forked chain, which would run on a plain transfer.
+    let recipient: [u8; 20] = triblood.utils.get_address("0x1234567890AbcdEF1234567890aBcdef12345678")?
+
+    let wallet: triblood.wallet.Wallet = triblood.wallet.Wallet.from_hex(anvil_key())?
+    defer wallet.wipe()
+    std.sys.Stdio.write_out("wallet: ${wallet.address_text()}\n")?
+
+    // A local node speaks cleartext HTTP on a private address, which the
+    // default client refuses, so the reactor layer is configured to allow both.
+    let config: http.ClientReactorConfig = http.ClientReactorConfig.default()
+        .with_allow_http(true)
+        .with_allow_private_ips(true)
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+    provide { http.Client.Reactor(config) } {
+        let chain: u64 = triblood.rpc.chain_id(url)?
+        std.sys.Stdio.write_out("chain ${chain}, block ${triblood.rpc.block_number(url)?}\n")?
+
+        // ---- send ether ----
+        let before: uint.U256 = triblood.rpc.get_balance(url, recipient)?
+        let amount: uint.U256 = triblood.utils.parse_ether("1.5")?
+        let hash: [u8; 32] = wallet.send_ether(url, recipient, amount)?
+        std.sys.Stdio.write_out("sent 1.5 ETH: ${triblood.rpc.to_hex_prefixed(hash)}\n")?
+
+        let receipt: triblood.rpc.Receipt = triblood.wallet.wait_for_receipt(url, hash, 30u64, 200u64)?
+        std.sys.Stdio.write_out("  status ${receipt.status}, gas ${receipt.gas_used}, block ${receipt.block_number}\n")?
+        let after: uint.U256 = triblood.rpc.get_balance(url, recipient)?
+        std.sys.Stdio.write_out("  recipient: ${triblood.utils.format_ether(before)?} -> ${triblood.utils.format_ether(after)?} ETH\n")?
+
+        // ---- ERC-20 write ----
+        let symbol: str = triblood.contracts.symbol(url, usdc)?
+        let decimals: u8 = triblood.contracts.decimals(url, usdc)?
+        std.sys.Stdio.write_out("${symbol} balance: ${triblood.contracts.balance_text(url, usdc, wallet.address())?}\n")?
+
+        let transfer_amount: uint.U256 = triblood.utils.parse_units("25", decimals)?
+        let token_hash: [u8; 32] = triblood.contracts.transfer(wallet, url, usdc, recipient, transfer_amount)?
+        let token_receipt: triblood.rpc.Receipt = triblood.wallet.wait_for_receipt(url, token_hash, 30u64, 200u64)?
+        std.sys.Stdio.write_out("transferred 25 ${symbol}: ${triblood.rpc.to_hex_prefixed(token_hash)}\n")?
+        std.sys.Stdio.write_out("  status ${token_receipt.status}, gas ${token_receipt.gas_used}, logs ${token_receipt.logs.len()}\n")?
+
+        for i in 0..token_receipt.logs.len() {
+            if token_receipt.logs[i].topics.len() == 3u64 && token_receipt.logs[i].topics[0] == triblood.contracts.transfer_topic()? {
+                let (from, to, value) = triblood.contracts.decode_transfer(token_receipt.logs[i])?
+                std.sys.Stdio.write_out("  Transfer ${triblood.utils.to_checksum(from)} -> ${triblood.utils.to_checksum(to)}: ${triblood.utils.format_units(value, decimals)?} ${symbol}\n")?
+            }
+        }
+
+        std.sys.Stdio.write_out("  sender now ${triblood.contracts.balance_text(url, usdc, wallet.address())?}, recipient ${triblood.contracts.balance_text(url, usdc, recipient)?}\n")?
+
+        // ---- approve and read the allowance back ----
+        let approve_hash: [u8; 32] = triblood.contracts.approve(wallet, url, usdc, recipient, transfer_amount)?
+        let approve_receipt: triblood.rpc.Receipt = triblood.wallet.wait_for_receipt(url, approve_hash, 30u64, 200u64)?
+        std.sys.Stdio.write_out("approved: status ${approve_receipt.status}, allowance ${triblood.utils.format_units(triblood.contracts.allowance(url, usdc, wallet.address(), recipient)?, decimals)?} ${symbol}\n")?
+    }
+    }
+}

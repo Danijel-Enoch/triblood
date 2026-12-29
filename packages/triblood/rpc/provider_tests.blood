@@ -17,6 +17,15 @@ test "result_cursor reads an object result" {
     assert cursor_u64(result, "missing")? == 0u64
 }
 
+test "a null result is an answer, not a missing field" {
+    // A pending transaction's receipt comes back as `null`.
+    let pending: std.json.Cursor = result_cursor(bytes_of("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":null}"))?
+    match pending.kind()? {
+        .Null => {},
+        _ => assert false,
+    }
+}
+
 test "result_cursor surfaces the RPC error message" {
     let failed: u64 = try {
         let _ = result_cursor(bytes_of("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"))?
