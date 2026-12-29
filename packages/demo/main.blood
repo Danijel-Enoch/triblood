@@ -1,4 +1,4 @@
-namespace triblood
+namespace triblood.demo
 
 // Live demo: derive an address, read mainnet, read a token, and build and sign
 // a transaction offline. Nothing is broadcast.

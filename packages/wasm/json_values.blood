@@ -1,0 +1,102 @@
+/// Turn the JSON an extension receives from a page into typed ABI values.
+namespace triblood.wasm
+
+fn hex_bytes(text: str) -> Vec<u8> fails { triblood.abi.Error } {
+    try {
+        triblood.rpc.parse_bytes(text)?
+    } catch {
+        triblood.rpc.InvalidHex { .. } => fail triblood.abi.Error { reason: "'${text}' is not hex" },
+    }
+}
+
+fn number_of(cur: std.json.Cursor) -> uint.U256 fails { triblood.abi.Error, std.json.Bad } {
+    match cur.kind()? {
+        .Number => uint.U256.from_u64(cur.as_u64()?),
+        .Str => {
+            let text: str = cur.as_str()?
+            try {
+                uint.U256.parse(text)?
+            } catch {
+                _ => fail triblood.abi.Error { reason: "'${text}' is not a number" },
+            }
+        },
+        _ => fail triblood.abi.Error { reason: "expected a number" },
+    }
+}
+
+/// One value of type `t`, read from the JSON at `cur`.
+pub fn value_from_cursor(t: triblood.abi.Type, cur: std.json.Cursor) -> triblood.abi.Value
+    fails { triblood.abi.Error, std.json.Bad }
+{
+    match t {
+        .Uint { .. } => triblood.abi.Value.Uint { value: number_of(cur)? },
+        .Int { .. } => triblood.abi.Value.Int { bits: number_of(cur)? },
+        .Bool => triblood.abi.Value.Bool { value: cur.as_bool()? },
+        .Str => triblood.abi.Value.Str { value: cur.as_str()? },
+        .Address => {
+            let text: str = cur.as_str()?
+            let addr = try {
+                triblood.utils.get_address(text)?
+            } catch {
+                triblood.utils.InvalidAddress { reason: why } => fail triblood.abi.Error { reason: why },
+            }
+            triblood.abi.Value.Address { value: addr }
+        },
+        .Bytes => triblood.abi.Value.Bytes { value: hex_bytes(cur.as_str()?)? },
+        .FixedBytes { size: size } => {
+            let bytes: Vec<u8> = hex_bytes(cur.as_str()?)?
+            if bytes.len() != size {
+                fail triblood.abi.Error { reason: "expected ${size} bytes" }
+            }
+            triblood.abi.Value.FixedBytes { value: bytes }
+        },
+        .Array { item: item } => triblood.abi.Value.Array { values: list_from_cursor(item[0], cur)? },
+        .FixedArray { item: item, size: size } => {
+            let values: Vec<triblood.abi.Value> = list_from_cursor(item[0], cur)?
+            if values.len() != size {
+                fail triblood.abi.Error { reason: "expected ${size} items" }
+            }
+            triblood.abi.Value.FixedArray { values: values }
+        },
+        .Tuple { items: items } => {
+            let values: Vec<triblood.abi.Value> = []
+            let list: std.json.Cursor = cur
+            for i in 0..items.len() {
+                match list.next_elem()? {
+                    .Some(entry) => values.push(value_from_cursor(items[i], entry)?),
+                    .None => fail triblood.abi.Error { reason: "tuple has too few members" },
+                }
+            }
+            triblood.abi.Value.Tuple { values: values }
+        },
+    }
+}
+
+fn list_from_cursor(item: triblood.abi.Type, cur: std.json.Cursor) -> Vec<triblood.abi.Value>
+    fails { triblood.abi.Error, std.json.Bad }
+{
+    let out: Vec<triblood.abi.Value> = []
+    let list: std.json.Cursor = cur
+    for _i in 0..u64.MAX {
+        match list.next_elem()? {
+            .Some(entry) => out.push(value_from_cursor(item, entry)?),
+            .None => break,
+        }
+    }
+    out
+}
+
+/// Read a JSON array of arguments in the order `types` declares them.
+pub fn values_from_json(types: [triblood.abi.Type], json: [u8]) -> Vec<triblood.abi.Value>
+    fails { triblood.abi.Error, std.json.Bad }
+{
+    let list: std.json.Cursor = std.json.Cursor.new(json)
+    let out: Vec<triblood.abi.Value> = []
+    for i in 0..types.len() {
+        match list.next_elem()? {
+            .Some(entry) => out.push(value_from_cursor(types[i], entry)?),
+            .None => fail triblood.abi.Error { reason: "expected ${types.len()} arguments" },
+        }
+    }
+    out
+}

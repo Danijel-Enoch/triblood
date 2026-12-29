@@ -1,0 +1,14 @@
+{
+  "name": "triblood-wasm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "JavaScript wrapper over the triblood WebAssembly build",
+  "main": "triblood.mjs",
+  "scripts": {
+    "test": "node test.mjs ../../../triblood.wasm"
+  },
+  "devDependencies": {
+    "ethers": "^6.13.0"
+  }
+}

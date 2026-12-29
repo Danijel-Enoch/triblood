@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>triblood — Ethereum and Solana in Blood</title>
-<meta name="description" content="A Blood workspace for Ethereum and Solana: pure-Blood secp256k1, Ed25519 keys, Base58, ABI/RLP/hex codecs, JSON-RPC providers, ERC-20 and SPL Token reads.">
+<meta name="description" content="An ethers.js-shaped Ethereum library in Blood, with a WebAssembly build for wallet extensions, plus Solana reads and signing.">
 <link rel="icon" href="logo.svg">
 <style>
   :root {
@@ -51,7 +51,7 @@
   <header>
     <img src="logo.svg" alt="triblood logo: three blood drops meeting at a point">
     <h1>tri<span>blood</span></h1>
-    <p class="lead">Ethereum and Solana in <a href="https://blood-lang.org">Blood</a>, inspired by <code>viem</code> and <code>ethers.js</code>. Pure-Blood secp256k1 and Ed25519 keys, Base58, hex/ABI/RLP codecs, and JSON-RPC providers for both chains.</p>
+    <p class="lead">Ethereum and Solana in <a href="https://blood-lang.org">Blood</a>: an <code>ethers.js</code>-shaped library checked byte-for-byte against ethers v6, and a WebAssembly build a browser wallet extension can import.</p>
     <div class="links">
       <a href="https://github.com/Danijel-Enoch/triblood">GitHub</a>
       <a href="https://github.com/Danijel-Enoch/triblood/blob/main/INSTALL.md">Install</a>
@@ -60,13 +60,13 @@
     </div>
   </header>
 
-  <h2>Three packages, one workspace</h2>
+  <h2>Five packages, one workspace</h2>
   <table>
     <tr><th>Package</th><th>Namespace</th><th>What it holds</th></tr>
     <tr>
       <td><code>packages/triblood</code></td>
       <td><code>triblood.*</code></td>
-      <td>Ethereum: secp256k1, u256, hex, ABI, RLP, EIP-155 signing, JSON-RPC provider, ERC-20 reads</td>
+      <td>Ethereum: crypto, utils, ABI, RLP, transactions, provider, wallet, contracts</td>
     </tr>
     <tr>
       <td><code>packages/solana</code></td>
@@ -78,6 +78,30 @@
       <td><code>base58</code></td>
       <td>Bitcoin-alphabet Base58. No capabilities, no dependencies</td>
     </tr>
+    <tr>
+      <td><code>packages/wasm</code></td>
+      <td><code>triblood.wasm</code></td>
+      <td>C-ABI exports and a JavaScript wrapper for a wallet extension</td>
+    </tr>
+    <tr>
+      <td><code>packages/demo</code></td>
+      <td><code>triblood.demo</code></td>
+      <td>The runnable Ethereum demo</td>
+    </tr>
+  </table>
+
+  <h2>Next to ethers</h2>
+  <table>
+    <tr><th>ethers v6</th><th>triblood</th></tr>
+    <tr><td><code>new Wallet(key)</code>, <code>Wallet.fromPhrase</code></td><td><code>Wallet.from_private_key</code>, <code>Wallet.from_phrase</code>, <code>Wallet.create</code></td></tr>
+    <tr><td><code>Mnemonic</code>, <code>HDNodeWallet</code></td><td>BIP-39 phrases and BIP-32/44 derivation</td></tr>
+    <tr><td><code>signMessage</code>, <code>verifyMessage</code></td><td><code>Wallet.sign_message</code>, <code>crypto.recover_message_address</code></td></tr>
+    <tr><td><code>signTypedData</code></td><td><code>Wallet.sign_typed_data</code> (EIP-712)</td></tr>
+    <tr><td><code>signTransaction</code>, <code>sendTransaction</code></td><td><code>Wallet.sign_transaction</code>, <code>Wallet.send</code> (legacy and EIP-1559)</td></tr>
+    <tr><td><code>JsonRpcProvider</code></td><td><code>triblood.rpc</code>: balances, nonces, code, storage, calls, gas, logs, receipts, fee data, send raw</td></tr>
+    <tr><td><code>new Contract(...)</code></td><td><code>contracts.read</code>, <code>contracts.write</code>, full ERC-20</td></tr>
+    <tr><td><code>AbiCoder</code>, <code>Interface</code></td><td><code>abi.encode</code>, <code>abi.decode</code>, <code>abi.encode_call</code>, selectors, event topics</td></tr>
+    <tr><td><code>getAddress</code>, <code>parseEther</code></td><td><code>utils.get_address</code> (EIP-55), <code>utils.parse_units</code> and friends</td></tr>
   </table>
 
   <h2>Install</h2>
@@ -95,31 +119,50 @@ blood run triblood.main          # Ethereum demo
 blood run triblood.solana.main   # Solana demo</code></pre>
 
   <h3>Ethereum</h3>
-<pre><code>let key: [u8; 32] = [0u8; 32]
-key[31] = 1u8
-let addr: [u8; 20] = triblood.crypto.address_from_private(key)?
+<pre><code>let wallet: triblood.wallet.Wallet = triblood.wallet.Wallet.from_phrase(phrase, 0u64)?
+defer wallet.wipe()
 
 provide { http.Client.Host } {
-    let sym: str = triblood.contracts.symbol(url, usdc)?
-    let dec: u8 = triblood.contracts.decimals(url, usdc)?
+    let balance: uint.U256 = triblood.rpc.get_balance(url, wallet.address())?
+    std.sys.Stdio.write_out("${triblood.utils.format_ether(balance)?} ETH\n")?
+
+    let hash: [u8; 32] = triblood.contracts.transfer(
+        wallet, url, usdc, recipient, triblood.utils.parse_units("25", 6u8)?,
+    )?
+    let receipt = triblood.wallet.wait_for_receipt(url, hash, 30u64, 2000u64)?
 }</code></pre>
+
+  <h3>A wallet extension</h3>
+  <p>The signing and encoding half builds to a WebAssembly module that imports nothing and needs no capabilities, so the extension keeps its own transport and UI.</p>
+<pre><code>blood build triblood.wasm --target wasm32-unknown-unknown --emit cdylib -o triblood.wasm</code></pre>
+<pre><code>import { Triblood } from './triblood.mjs'
+
+const tb = await Triblood.load(fetch(chrome.runtime.getURL('triblood.wasm')))
+const phrase = tb.createMnemonic(12)
+const { address, privateKey } = tb.accountFromPhrase(phrase, 0)
+
+const signature = tb.signMessage(privateKey, 'Sign in to example.com')
+const typed = tb.signTypedData(privateKey, payloadFromPage)
+const raw = tb.signTransaction(privateKey, {
+  chainId: 1, nonce: 0, to, value: 0n, gasLimit: 100000,
+  maxFeePerGas: 50000000000n, maxPriorityFeePerGas: 1000000000n,
+  data: tb.encodeCall('transfer(address,uint256)', [recipient, 1000000n]),
+})</code></pre>
 
   <h3>Solana</h3>
 <pre><code>provide { crypto.Unaudited } {
     let address: str = triblood.solana.address_from_seed(seed)?
-    let signature: str = triblood.solana.sign_message(seed, message)?
-
     provide { http.Client.Host } {
         let lamports: u64 = triblood.solana.get_balance(url, address)?
-        let latest: Blockhash = triblood.solana.get_latest_blockhash(url)?
         let supply: TokenAmount = triblood.solana.get_token_supply(url, mint)?
     }
 }</code></pre>
 
-  <p>Every caller-supplied Solana address is decoded as a 32-byte Base58 key before it reaches the request body, so it cannot break out of its JSON string. Secret seeds stay in a linear <code>SecretKey</code> and are wiped on every path out.</p>
+  <h2>Checked, not claimed</h2>
+  <p>128 Blood test blocks pin expected values produced with ethers v6 and the official BIP-39, EIP-55, EIP-155, EIP-712 and RFC 8032 vectors, and read Ethereum and Solana mainnet live. A further 29 checks run the WebAssembly build beside ethers from JavaScript: addresses, <code>personal_sign</code> and recovery, phrases and accounts, ABI encoding and decoding, legacy and EIP-1559 transactions, EIP-712 digests, and an ERC-2612 permit.</p>
 
   <h2>Before you depend on it</h2>
-  <p class="warn">Ethereum writes stop at a signed transaction: nothing broadcasts one yet. Solana is read-only — keys, signatures and reads work, transaction building does not exist. The pure-Blood u256 and secp256k1 code is not constant-time, and Blood's own cryptography (including the Ed25519 backend) is early pre-alpha and unaudited. Don't use any of it for production key handling. The demos and live tests hit rate-limited public endpoints.</p>
+  <p class="warn">Signing is verified against ethers byte-for-byte, but no transaction from this library has been broadcast on chain: that needs a funded key. Solana is read-only. The pure-Blood u256 and secp256k1 code is not constant-time, and Blood's own cryptography is early pre-alpha and unaudited — don't trust it with funds you cannot lose. The demos and live tests hit rate-limited public endpoints.</p>
 
   <footer>
     MIT licensed. Built with the Blood toolchain 0.0.26.

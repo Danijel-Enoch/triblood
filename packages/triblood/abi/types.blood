@@ -138,11 +138,18 @@ fn split_params(s: str) -> Vec<str> fails { Error } {
 }
 
 fn slice_str(s: str, from: u64, to: u64) -> str {
-    let out: str = ""
+    // Collect through `Bytes`: a slice of valid UTF-8 taken at ASCII
+    // delimiters is valid UTF-8, but `str.push_byte` only admits ASCII.
+    let buffer: std.bytes.Bytes = std.bytes.Bytes.new()
     for i in from..to {
-        out.push_byte(s.byte(i))
+        buffer.push_byte(s.byte(i))
     }
-    out.trim()
+    let text: str = try {
+        buffer.to_str()?
+    } catch {
+        std.Malformed { .. } => "",
+    }
+    text.trim()
 }
 
 fn parse_uint_suffix(s: str, name_len: u64, default_bits: u64) -> u64 fails { Error } {

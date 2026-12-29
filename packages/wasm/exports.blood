@@ -1,0 +1,276 @@
+/// C-ABI exports for a browser wallet extension: everything here is pure
+/// signing and encoding, so the module needs no host capabilities and the
+/// extension keeps its own transport.
+///
+/// Every function returns 0 or a byte count on success, and a negative code on
+/// failure: -1 bad argument, -2 bad key, -3 signing failed, -4 bad encoding,
+/// -5 output buffer too small.
+namespace triblood.wasm
+
+const ERR_ARG: i32 = -1i32
+const ERR_KEY: i32 = -2i32
+const ERR_SIGN: i32 = -3i32
+const ERR_ENCODING: i32 = -4i32
+const ERR_SPACE: i32 = -5i32
+
+fn fixed32(bytes: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut out, bytes)
+    out
+}
+
+fn write_out(src: [u8], mut out: [u8]) -> i32 {
+    if out.len() < src.len() {
+        return ERR_SPACE
+    }
+    let _ = std.slice.copy_bytes(mut out, src)
+    src.len().to_i32()
+}
+
+/// keccak-256 of `data` into a 32-byte buffer.
+@export("tb_keccak256")
+pub fn tb_keccak256(data: [u8], mut out: [u8]) -> i32 {
+    if out.len() < 32u64 {
+        return ERR_SPACE
+    }
+    let digest: [u8; 32] = std.crypto.keccak256(data)
+    let _ = std.slice.copy_bytes(mut out, digest)
+    0i32
+}
+
+/// The address for a 32-byte private key, into a 20-byte buffer.
+@export("tb_address_from_private")
+pub fn tb_address_from_private(key: [u8], mut out: [u8]) -> i32 {
+    if key.len() != 32u64 || out.len() < 20u64 {
+        return ERR_ARG
+    }
+    let addr = try {
+        triblood.crypto.address_from_private(fixed32(key))?
+    } catch {
+        triblood.crypto.InvalidPrivateKey { .. } => return ERR_KEY,
+    }
+    let _ = std.slice.copy_bytes(mut out, addr)
+    0i32
+}
+
+/// The EIP-55 checksum text of a 20-byte address. Returns the text length.
+@export("tb_checksum_address")
+pub fn tb_checksum_address(address: [u8], mut out: [u8]) -> i32 {
+    if address.len() != 20u64 {
+        return ERR_ARG
+    }
+    let addr: [u8; 20] = [0u8; 20]
+    let _ = std.slice.copy_bytes(mut addr, address)
+    write_out(std.bytes.of_str(triblood.utils.to_checksum(addr)), mut out)
+}
+
+/// Sign `message` the way `personal_sign` does, into a 65-byte buffer.
+@export("tb_personal_sign")
+pub fn tb_personal_sign(key: [u8], message: [u8], mut out: [u8]) -> i32 {
+    if key.len() != 32u64 || out.len() < 65u64 {
+        return ERR_ARG
+    }
+    let sig = try {
+        triblood.crypto.sign_message_eip191(message, fixed32(key))?
+    } catch {
+        triblood.crypto.InvalidPrivateKey { .. } => return ERR_KEY,
+        triblood.crypto.NotInvertible { .. } => return ERR_SIGN,
+    }
+    let _ = std.slice.copy_bytes(mut out, triblood.crypto.signature_to_bytes(sig))
+    0i32
+}
+
+/// Recover the address behind a 65-byte personal-sign signature.
+@export("tb_recover_message_address")
+pub fn tb_recover_message_address(message: [u8], signature: [u8], mut out: [u8]) -> i32 {
+    if signature.len() != 65u64 || out.len() < 20u64 {
+        return ERR_ARG
+    }
+    let addr = try {
+        triblood.crypto.recover_message_address(message, triblood.crypto.signature_from_bytes(signature)?)?
+    } catch {
+        triblood.crypto.BadSignature { .. } => return ERR_ENCODING,
+    }
+    let _ = std.slice.copy_bytes(mut out, addr)
+    0i32
+}
+
+/// 1 when `signature` is `address`'s signature over `message`, 0 when not.
+@export("tb_verify_message")
+pub fn tb_verify_message(message: [u8], signature: [u8], address: [u8]) -> i32 {
+    if signature.len() != 65u64 || address.len() != 20u64 {
+        return ERR_ARG
+    }
+    let addr: [u8; 20] = [0u8; 20]
+    let _ = std.slice.copy_bytes(mut addr, address)
+    if triblood.crypto.verify_message(message, signature, addr) {
+        1i32
+    } else {
+        0i32
+    }
+}
+
+/// A BIP-39 phrase for 16 to 32 bytes of caller-supplied entropy. Returns the
+/// phrase length in bytes.
+@export("tb_mnemonic_from_entropy")
+pub fn tb_mnemonic_from_entropy(entropy: [u8], mut out: [u8]) -> i32 {
+    let phrase = try {
+        triblood.wallet.mnemonic_from_entropy(entropy)?
+    } catch {
+        triblood.wallet.BadMnemonic { .. } => return ERR_ARG,
+    }
+    write_out(std.bytes.of_str(phrase), mut out)
+}
+
+/// 1 when `phrase` is a valid BIP-39 mnemonic, 0 when not.
+@export("tb_mnemonic_is_valid")
+pub fn tb_mnemonic_is_valid(phrase: [u8]) -> i32 {
+    let text = try {
+        std.text.from_utf8_slice(phrase)?
+    } catch {
+        std.Malformed { .. } => return ERR_ENCODING,
+    }
+    if triblood.wallet.mnemonic_is_valid(text) {
+        1i32
+    } else {
+        0i32
+    }
+}
+
+/// The private key at `m/44'/60'/0'/0/index` for a phrase, into 32 bytes.
+@export("tb_key_from_phrase")
+pub fn tb_key_from_phrase(phrase: [u8], index: u32, mut out: [u8]) -> i32 {
+    if out.len() < 32u64 {
+        return ERR_SPACE
+    }
+    let text = try {
+        std.text.from_utf8_slice(phrase)?
+    } catch {
+        std.Malformed { .. } => return ERR_ENCODING,
+    }
+    let node = try {
+        let seed: [u8; 64] = triblood.wallet.mnemonic_to_seed(text, "")?
+        triblood.wallet.hd_master(seed)?.derive_path(triblood.wallet.ethereum_path(index.to_u64()))?
+    } catch {
+        triblood.wallet.BadMnemonic { .. } => return ERR_ARG,
+        triblood.wallet.BadPath { .. } => return ERR_ARG,
+    }
+    let _ = std.slice.copy_bytes(mut out, node.key)
+    0i32
+}
+
+/// Selector and encoded arguments for a call. `signature` is text such as
+/// `"transfer(address,uint256)"`; `args_json` is a JSON array whose entries are
+/// strings for addresses and hex or decimal integers, matching the signature
+/// in order. Returns the byte count written.
+@export("tb_encode_call")
+pub fn tb_encode_call(signature: [u8], args_json: [u8], mut out: [u8]) -> i32 {
+    let sig_text = try {
+        std.text.from_utf8_slice(signature)?
+    } catch {
+        std.Malformed { .. } => return ERR_ENCODING,
+    }
+    let data = try {
+        let (_name, types) = triblood.abi.parse_signature(sig_text)?
+        let values: Vec<triblood.abi.Value> = values_from_json(types, args_json)?
+        triblood.abi.encode_call(sig_text, values)?
+    } catch {
+        triblood.abi.Error { .. } => return ERR_ARG,
+        std.json.Bad { .. } => return ERR_ENCODING,
+    }
+    write_out(data, mut out)
+}
+
+/// Sign a transaction described as JSON, into `out`. The payload carries hex
+/// quantities the way a page sends them:
+/// `{"type":2,"chainId":"0x1","nonce":"0x0","to":"0x..","value":"0x..",
+///   "data":"0x..","gasLimit":"0x..","maxFeePerGas":"0x..",
+///   "maxPriorityFeePerGas":"0x.."}`.
+/// Type 0 reads `gasPrice` instead of the two caps. Returns the byte count.
+@export("tb_sign_transaction_json")
+pub fn tb_sign_transaction_json(payload: [u8], key: [u8], mut out: [u8]) -> i32 {
+    if key.len() != 32u64 {
+        return ERR_ARG
+    }
+    let tx = try {
+        transaction_from_json(payload)?
+    } catch {
+        triblood.abi.Error { .. } => return ERR_ARG,
+        std.json.Bad { .. } => return ERR_ENCODING,
+    }
+    let raw = try {
+        triblood.tx.sign_transaction(tx, fixed32(key))?
+    } catch {
+        triblood.crypto.InvalidPrivateKey { .. } => return ERR_KEY,
+        triblood.crypto.NotInvertible { .. } => return ERR_SIGN,
+    }
+    write_out(raw, mut out)
+}
+
+/// keccak-256 of the raw signed transaction: its hash on chain.
+@export("tb_transaction_hash")
+pub fn tb_transaction_hash(raw: [u8], mut out: [u8]) -> i32 {
+    if out.len() < 32u64 {
+        return ERR_SPACE
+    }
+    let _ = std.slice.copy_bytes(mut out, triblood.tx.transaction_hash(raw))
+    0i32
+}
+
+/// The digest of an `eth_signTypedData_v4` payload, into 32 bytes.
+@export("tb_typed_data_digest")
+pub fn tb_typed_data_digest(payload: [u8], mut out: [u8]) -> i32 {
+    if out.len() < 32u64 {
+        return ERR_SPACE
+    }
+    let digest = try {
+        typed_data_digest_json(payload)?
+    } catch {
+        triblood.abi.Error { .. } => return ERR_ARG,
+        std.json.Bad { .. } => return ERR_ENCODING,
+        std.Malformed { .. } => return ERR_ENCODING,
+    }
+    let _ = std.slice.copy_bytes(mut out, digest)
+    0i32
+}
+
+/// Sign an `eth_signTypedData_v4` payload, into a 65-byte buffer.
+@export("tb_sign_typed_data_json")
+pub fn tb_sign_typed_data_json(payload: [u8], key: [u8], mut out: [u8]) -> i32 {
+    if key.len() != 32u64 || out.len() < 65u64 {
+        return ERR_ARG
+    }
+    let digest = try {
+        typed_data_digest_json(payload)?
+    } catch {
+        triblood.abi.Error { .. } => return ERR_ARG,
+        std.json.Bad { .. } => return ERR_ENCODING,
+        std.Malformed { .. } => return ERR_ENCODING,
+    }
+    let sig = try {
+        triblood.crypto.sign_digest(digest, fixed32(key))?
+    } catch {
+        triblood.crypto.InvalidPrivateKey { .. } => return ERR_KEY,
+        triblood.crypto.NotInvertible { .. } => return ERR_SIGN,
+    }
+    let _ = std.slice.copy_bytes(mut out, triblood.crypto.signature_to_bytes(sig))
+    0i32
+}
+
+/// Decode ABI return data as `spec` (for example `"(uint256,string)"`) into
+/// JSON. Returns the byte count written.
+@export("tb_decode_result_json")
+pub fn tb_decode_result_json(spec: [u8], data: [u8], mut out: [u8]) -> i32 {
+    let spec_text = try {
+        std.text.from_utf8_slice(spec)?
+    } catch {
+        std.Malformed { .. } => return ERR_ENCODING,
+    }
+    let json = try {
+        values_to_json(triblood.abi.decode(spec_text, data)?)?
+    } catch {
+        triblood.abi.Error { .. } => return ERR_ARG,
+        std.Overflow { .. } => return ERR_ARG,
+    }
+    write_out(std.bytes.of_str(json), mut out)
+}

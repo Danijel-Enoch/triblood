@@ -2,6 +2,15 @@
 
 A detailed plan for implementing a full viem/ethers.js rewrite in Blood language.
 
+> **Status, 2026-12-29.** Phases 1 through 6 are implemented and checked
+> against ethers v6 vectors, together with work this plan did not originally
+> name: EIP-1559 transactions, EIP-191 and EIP-712 signing, public key
+> recovery, EIP-55 addresses, unit parsing and formatting, BIP-39 mnemonics,
+> BIP-32/44 derivation, a wallet type that keeps its key in a wiped `Secret`,
+> a generic contract layer, and a WebAssembly build for wallet extensions.
+> What remains is listed under **Still open** at the end; the phase sections
+> below are kept as the original plan.
+
 ## Phase 1: Core Infrastructure ✅ (Completed)
 
 ### Completed
@@ -394,3 +403,39 @@ blood run         # Run the demo in main.blood (hits the public RPC endpoint, ne
 
 *Last updated: December 2026*
 *Target: Full viem/ethers.js parity in Blood language*
+
+---
+
+## Still open
+
+Everything above that is not yet implemented, in one list.
+
+### Provider and transport
+- [ ] Timeouts, retries with backoff and connection reuse
+- [ ] Batch requests, and a request id that is not always 1
+- [ ] WebSocket subscriptions (`eth_subscribe`: new heads, logs, pending transactions)
+- [ ] `eth_getTransactionByHash` and block bodies with their transactions
+- [ ] Block tag arguments on every read, not just `latest`
+
+### Transactions
+- [ ] Type-1 (EIP-2930) access lists and type-3 (EIP-4844) blobs
+- [ ] Parsing a raw signed transaction back into its fields
+- [ ] Contract deployment helpers, including CREATE2 address computation
+- [ ] Replacement and cancellation (same nonce, higher fee)
+- [ ] A broadcast path exercised on a testnet with a funded key
+
+### ABI and contracts
+- [ ] The JSON ABI format, alongside human-readable signatures
+- [ ] Decoding revert reasons and custom errors from a failed call
+- [ ] Event filters with indexed arguments and `null` topic slots
+- [ ] Multicall-style batching
+
+### Names and accounts
+- [ ] ENS resolution and reverse lookup
+- [ ] Keystore (Web3 Secret Storage) import and export
+- [ ] Non-English BIP-39 wordlists, and NFKD normalisation of passphrases
+
+### Hardening
+- [ ] Constant-time scalar arithmetic, and an audit of the field code
+- [ ] Property tests for the ABI coder against a reference implementation
+- [ ] Fuzzing the RLP and ABI decoders

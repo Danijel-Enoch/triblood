@@ -1,0 +1,127 @@
+/// BIP-39 mnemonics: entropy to phrase, phrase to entropy, and the seed a
+/// hierarchical wallet is built from.
+namespace triblood.wallet
+
+pub struct BadMnemonic {
+    reason: str,
+}
+
+fn word_index(words: [str], word: str) -> u64 fails { BadMnemonic } {
+    for i in 0..words.len() {
+        if words[i] == word {
+            return i
+        }
+    }
+    fail BadMnemonic { reason: "'${word}' is not in the wordlist" }
+}
+
+/// Turn 16, 20, 24, 28 or 32 bytes of entropy into a phrase.
+pub fn mnemonic_from_entropy(entropy: [u8]) -> str fails { BadMnemonic } {
+    let n: u64 = entropy.len()
+    if n != 16u64 && n != 20u64 && n != 24u64 && n != 28u64 && n != 32u64 {
+        fail BadMnemonic { reason: "entropy must be 16, 20, 24, 28 or 32 bytes" }
+    }
+    let checksum_bits: u64 = n / 4u64
+    let digest: [u8; 32] = std.crypto.sha256(entropy)
+    let words: Vec<str> = wordlist()
+
+    let out: str = ""
+    let total_bits: u64 = n * 8u64 + checksum_bits
+    let word_count: u64 = total_bits / 11u64
+    for w in 0..word_count {
+        let index: u64 = 0u64
+        for b in 0..11u64 {
+            let bit_at: u64 = w * 11u64 + b
+            let bit: u64 = if bit_at < n * 8u64 {
+                ((entropy[bit_at / 8u64] >> (7u8 - (bit_at % 8u64).to_u8())) & 1u8).to_u64()
+            } else {
+                let cs_at: u64 = bit_at - n * 8u64
+                ((digest[cs_at / 8u64] >> (7u8 - (cs_at % 8u64).to_u8())) & 1u8).to_u64()
+            }
+            index = (index << 1u64) | bit
+        }
+        if w > 0u64 {
+            out.push(" ")
+        }
+        out.push(words[index])
+    }
+    out
+}
+
+/// Recover the entropy behind a phrase, checking its checksum.
+pub fn mnemonic_to_entropy(phrase: str) -> Vec<u8> fails { BadMnemonic } {
+    let parts: Vec<str> = phrase.trim().split(" ")
+    let given: Vec<str> = []
+    for i in 0..parts.len() {
+        if parts[i].len > 0u64 {
+            given.push(parts[i].clone())
+        }
+    }
+    let count: u64 = given.len()
+    if count != 12u64 && count != 15u64 && count != 18u64 && count != 21u64 && count != 24u64 {
+        fail BadMnemonic { reason: "a phrase has 12, 15, 18, 21 or 24 words" }
+    }
+    let words: Vec<str> = wordlist()
+    let total_bits: u64 = count * 11u64
+    let entropy_bits: u64 = total_bits * 32u64 / 33u64
+    let entropy: Vec<u8> = []
+    for _i in 0..(entropy_bits / 8u64) {
+        entropy.push(0u8)
+    }
+    let checksum: u8 = 0u8
+    let checksum_bits: u64 = total_bits - entropy_bits
+
+    for w in 0..count {
+        let index: u64 = word_index(words, given[w])?
+        for b in 0..11u64 {
+            let bit: u8 = ((index >> (10u64 - b)) & 1u64).to_u8()
+            let bit_at: u64 = w * 11u64 + b
+            if bit_at < entropy_bits {
+                entropy[bit_at / 8u64] = entropy[bit_at / 8u64] | (bit << (7u8 - (bit_at % 8u64).to_u8()))
+            } else {
+                let cs_at: u64 = bit_at - entropy_bits
+                checksum = checksum | (bit << (7u8 - cs_at.to_u8()))
+            }
+        }
+    }
+
+    let digest: [u8; 32] = std.crypto.sha256(entropy)
+    let mask: u8 = (0xFFu16 << (8u16 - checksum_bits.to_u16())).to_u8()
+    if (digest[0] & mask) != (checksum & mask) {
+        fail BadMnemonic { reason: "phrase checksum does not match" }
+    }
+    entropy
+}
+
+/// True when the phrase is in the wordlist and its checksum holds.
+pub fn mnemonic_is_valid(phrase: str) -> bool {
+    try {
+        let _ = mnemonic_to_entropy(phrase)?
+        true
+    } catch {
+        BadMnemonic { .. } => false,
+    }
+}
+
+/// The 64-byte BIP-39 seed. The phrase must already be normalised, which the
+/// English wordlist always is.
+pub fn mnemonic_to_seed(phrase: str, passphrase: str) -> [u8; 64] fails { BadMnemonic } {
+    let salt: str = "mnemonic"
+    salt.push(passphrase)
+    let out: [u8; 64] = [0u8; 64]
+    try {
+        std.crypto.pbkdf2_hmac_sha512_into(std.bytes.of_str(phrase), std.bytes.of_str(salt), 2048u32, mut out)?
+    } catch {
+        _ => fail BadMnemonic { reason: "could not derive the seed" },
+    }
+    out
+}
+
+/// A fresh phrase from operating-system entropy. `words` is 12, 15, 18, 21 or 24.
+pub fn mnemonic_create(words: u64) -> str needs { std.sys.Random } fails { BadMnemonic, std.os.Errno } {
+    if words != 12u64 && words != 15u64 && words != 18u64 && words != 21u64 && words != 24u64 {
+        fail BadMnemonic { reason: "a phrase has 12, 15, 18, 21 or 24 words" }
+    }
+    let entropy: Vec<u8> = std.sys.Random.bytes(words * 11u64 * 32u64 / 33u64 / 8u64)?
+    mnemonic_from_entropy(entropy)?
+}

@@ -164,7 +164,7 @@ pub fn gas_price(url: str) -> uint.U256
 /// `eth_maxPriorityFeePerGas`, falling back to 1 gwei on nodes without it.
 pub fn max_priority_fee_per_gas(url: str) -> uint.U256
     needs { http.Client }
-    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+    fails { http.ClientError, http.InvalidHeader, std.json.Bad, InvalidHex }
 {
     try {
         uint.U256.from_limbs(parse_u256(request(url, "eth_maxPriorityFeePerGas", "[]")?)?)

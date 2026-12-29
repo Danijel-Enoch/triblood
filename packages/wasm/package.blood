@@ -1,0 +1,10 @@
+Package {
+    name: "triblood.wasm"
+    version: "0.1.0"
+    src: "."
+    ffi: Ffi { symbols: ["tb_*"] }
+    deps: [
+        Dep { name: "triblood", source: .Path { path: "../triblood" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "uint", source: .Blood, caps: [] }
+    ]
+}

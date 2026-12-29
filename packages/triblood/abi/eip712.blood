@@ -31,11 +31,15 @@ fn item_kind(kind: str) -> str {
     for i in 0..kind.len {
         let at: u64 = kind.len - 1u64 - i
         if kind.byte(at) == 91u8 {
-            let out: str = ""
+            let buffer: std.bytes.Bytes = std.bytes.Bytes.new()
             for j in 0..at {
-                out.push_byte(kind.byte(j))
+                buffer.push_byte(kind.byte(j))
             }
-            return out
+            return try {
+                buffer.to_str()?
+            } catch {
+                std.Malformed { .. } => "",
+            }
         }
     }
     kind.clone()

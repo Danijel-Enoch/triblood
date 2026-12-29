@@ -1,0 +1,161 @@
+/// BIP-32 hierarchical derivation and BIP-44 paths, so a phrase yields the
+/// same accounts a wallet application shows.
+namespace triblood.wallet
+
+/// An extended private key: the key itself, its chain code and its place in
+/// the tree.
+pub struct HdNode {
+    pub key: [u8; 32]
+    pub chain_code: [u8; 32]
+    pub depth: u8
+    pub index: u32
+}
+
+pub struct BadPath {
+    reason: str,
+}
+
+fn split_hmac(tag: [u8; 64]) -> ([u8; 32], [u8; 32]) {
+    let left: [u8; 32] = [0u8; 32]
+    let right: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 {
+        left[i] = tag[i]
+        right[i] = tag[32u64 + i]
+    }
+    (left, right)
+}
+
+/// The master node for a BIP-39 seed.
+pub fn hd_master(seed: [u8]) -> HdNode fails { BadPath } {
+    let tag: [u8; 64] = std.crypto.hmac_sha512(std.bytes.of_str("Bitcoin seed"), seed)
+    let (key, chain_code) = split_hmac(tag)
+    if !triblood.crypto.is_valid_scalar(triblood.crypto.from_bytes_be(key)) {
+        fail BadPath { reason: "seed produced an invalid master key" }
+    }
+    HdNode { key: key, chain_code: chain_code, depth: 0u8, index: 0u32 }
+}
+
+/// The 33-byte compressed public key for a private key.
+pub fn compressed_public_key(key: [u8; 32]) -> [u8; 33] fails { triblood.crypto.InvalidPrivateKey } {
+    let (x, y) = triblood.crypto.public_key_bytes(key)?
+    let out: [u8; 33] = [0u8; 33]
+    out[0] = if (y[31] & 1u8) == 1u8 { 0x03u8 } else { 0x02u8 }
+    for i in 0..32u64 {
+        out[1u64 + i] = x[i]
+    }
+    out
+}
+
+/// Derive one child. Indices at or above 2^31 are hardened.
+pub fn HdNode.derive_child(node: HdNode, index: u32) -> HdNode fails { BadPath } {
+    let data: Vec<u8> = []
+    if index >= 0x80000000u32 {
+        data.push(0u8)
+        for i in 0..32u64 {
+            data.push(node.key[i])
+        }
+    } else {
+        let point: [u8; 33] = try {
+            compressed_public_key(node.key)?
+        } catch {
+            triblood.crypto.InvalidPrivateKey { .. } => fail BadPath { reason: "node holds an invalid key" },
+        }
+        for i in 0..33u64 {
+            data.push(point[i])
+        }
+    }
+    for i in 0..4u64 {
+        data.push(((index >> ((3u64 - i) * 8u64).to_u32()) & 0xFFu32).to_u8())
+    }
+
+    let tag: [u8; 64] = std.crypto.hmac_sha512(node.chain_code, data)
+    let (left, chain_code) = split_hmac(tag)
+    let addend: [u64; 4] = triblood.crypto.from_bytes_be(left)
+    if !triblood.crypto.lt(addend, triblood.crypto.group_order()) {
+        fail BadPath { reason: "derived scalar is out of range, use the next index" }
+    }
+    let child: [u64; 4] = triblood.crypto.add_mod_n(addend, triblood.crypto.from_bytes_be(node.key))
+    if triblood.crypto.is_zero_n(child) {
+        fail BadPath { reason: "derived key is zero, use the next index" }
+    }
+    HdNode {
+        key: triblood.crypto.scalar_to_bytes(child),
+        chain_code: chain_code,
+        depth: node.depth + 1u8,
+        index: index,
+    }
+}
+
+/// Derive a path such as `"m/44'/60'/0'/0/0"`. `h` and `H` also mark hardening.
+pub fn HdNode.derive_path(node: HdNode, path: str) -> HdNode fails { BadPath } {
+    let parts: Vec<str> = path.trim().split("/")
+    let current: HdNode = node
+    for i in 0..parts.len() {
+        let part: str = parts[i].trim()
+        if i == 0u64 {
+            if part == "m" || part == "M" {
+                continue
+            }
+            fail BadPath { reason: "a path starts with 'm'" }
+        }
+        if part.len == 0u64 {
+            fail BadPath { reason: "empty path element" }
+        }
+        let hardened: bool = part.byte(part.len - 1u64) == 39u8
+            || part.byte(part.len - 1u64) == 104u8
+            || part.byte(part.len - 1u64) == 72u8
+        let digits: u64 = if hardened { part.len - 1u64 } else { part.len }
+        if digits == 0u64 {
+            fail BadPath { reason: "path element without a number" }
+        }
+        let value: u64 = 0u64
+        for d in 0..digits {
+            let c: u8 = part.byte(d)
+            if c < 48u8 || c > 57u8 {
+                fail BadPath { reason: "'${part}' is not a path element" }
+            }
+            value = value * 10u64 + (c - 48u8).to_u64()
+            if value >= 0x80000000u64 {
+                fail BadPath { reason: "path index is too large" }
+            }
+        }
+        let index: u32 = value.to_u32() + if hardened { 0x80000000u32 } else { 0u32 }
+        current = current.derive_child(index)?
+    }
+    current
+}
+
+/// The address this node's key controls.
+pub fn HdNode.address(node: HdNode) -> [u8; 20] fails { triblood.crypto.InvalidPrivateKey } {
+    triblood.crypto.address_from_private(node.key)?
+}
+
+/// The standard Ethereum account path for an index: `m/44'/60'/0'/0/<index>`.
+pub fn ethereum_path(index: u64) -> str {
+    "m/44'/60'/0'/0/${index}"
+}
+
+/// A wallet from a phrase, at `path`. The derived secrets are wiped on the
+/// way out, so only the wallet keeps key material.
+pub fn Wallet.from_mnemonic(phrase: str, passphrase: str, path: str) -> Wallet
+    fails { BadMnemonic, BadPath, triblood.crypto.InvalidPrivateKey }
+{
+    if !mnemonic_is_valid(phrase) {
+        fail BadMnemonic { reason: "phrase is not a valid BIP-39 mnemonic" }
+    }
+    let seed: [u8; 64] = mnemonic_to_seed(phrase, passphrase)?
+    let master: HdNode = hd_master(seed)?
+    let node: HdNode = master.derive_path(path)?
+    let wallet: Wallet = Wallet.from_private_key(node.key)?
+    std.mem.volatile_zero(mut seed)
+    std.mem.volatile_zero(mut master.key)
+    std.mem.volatile_zero(mut node.key)
+    wallet
+}
+
+/// A wallet at account `index` of the standard Ethereum path.
+pub fn Wallet.from_phrase(phrase: str, index: u64) -> Wallet
+    fails { BadMnemonic, BadPath, triblood.crypto.InvalidPrivateKey }
+{
+    Wallet.from_mnemonic(phrase, "", ethereum_path(index))?
+}
