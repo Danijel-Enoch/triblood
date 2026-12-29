@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>triblood — Ethereum library for Blood</title>
+<meta name="description" content="A Blood-language Ethereum library: pure-Blood secp256k1, u256 math, ABI/hex helpers, JSON-RPC provider and ERC-20 reads.">
+<style>
+  :root {
+    --bg: #ffffff; --fg: #16181d; --muted: #5b6270; --line: #e3e6ec;
+    --code-bg: #f5f6f8; --accent: #b4252a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111317; --fg: #e7e9ee; --muted: #9aa2b1; --line: #262a32;
+            --code-bg: #1a1d23; --accent: #ff6b6b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  main { max-width: 46rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; }
+  h1 { font-size: 2.4rem; margin: 0 0 .25rem; letter-spacing: -.02em; }
+  h1 span { color: var(--accent); }
+  h2 { font-size: 1.25rem; margin: 2.5rem 0 .75rem; letter-spacing: -.01em; }
+  p.lead { font-size: 1.1rem; color: var(--muted); margin: 0 0 1.5rem; }
+  a { color: var(--accent); }
+  ul { padding-left: 1.1rem; }
+  li { margin: .3rem 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em;
+         background: var(--code-bg); padding: .12em .35em; border-radius: 4px; }
+  pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px;
+        padding: 1rem; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+  .links { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1.5rem 0 0; }
+  .links a { border: 1px solid var(--line); border-radius: 6px; padding: .5rem .9rem;
+             text-decoration: none; color: var(--fg); }
+  .links a:hover { border-color: var(--accent); color: var(--accent); }
+  .warn { border-left: 3px solid var(--accent); padding: .25rem 0 .25rem 1rem; color: var(--muted); }
+  footer { margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid var(--line);
+           color: var(--muted); font-size: .9rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>tri<span>blood</span></h1>
+  <p class="lead">A Blood-language Ethereum library, inspired by <code>viem</code> and <code>ethers.js</code>. Pure-Blood secp256k1, 256-bit field arithmetic, hex/ABI helpers, a JSON-RPC provider over the native <code>http</code> package, and ERC-20 read helpers.</p>
+
+  <div class="links">
+    <a href="https://github.com/Danijel-Enoch/triblood">GitHub repository</a>
+    <a href="https://github.com/Danijel-Enoch/triblood/blob/main/INSTALL.md">Install</a>
+    <a href="https://github.com/Danijel-Enoch/triblood/blob/main/ROADMAP.md">Roadmap</a>
+  </div>
+
+  <h2>What's inside</h2>
+  <ul>
+    <li><strong>crypto</strong> — <code>u256.blood</code>: 256-bit unsigned integers as four little-endian <code>u64</code> limbs, with modular add/sub/mul/pow/inv over the secp256k1 prime. <code>secp256k1.blood</code>: Jacobian point arithmetic, <code>scalar_mul</code>, <code>is_on_curve</code>, and address derivation from a private key.</li>
+    <li><strong>hex</strong> — parse and format u64, u256, byte strings and 20-byte addresses, with optional <code>0x</code> prefix and minimal quantity encoding.</li>
+    <li><strong>abi</strong> — <code>selector</code> (first four bytes of keccak-256), plus encoders and decoders for u64, u256, address and string.</li>
+    <li><strong>provider</strong> — JSON-RPC 2.0 over the native <code>http</code> package: generic <code>request</code> plus <code>block_number</code>, <code>chain_id</code>, <code>gas_price</code>, <code>get_balance</code>, <code>get_transaction_count</code> and <code>call</code>.</li>
+    <li><strong>contracts</strong> — ERC-20 reads: <code>symbol</code>, <code>name</code>, <code>decimals</code>, <code>total_supply</code>, <code>balance_of</code>.</li>
+  </ul>
+
+  <h2>Install</h2>
+<pre><code>curl -fsSL https://blood-lang.org/install.sh | sh
+export PATH="$HOME/.blood/bin:$PATH"
+
+git clone https://github.com/Danijel-Enoch/triblood.git
+cd triblood</code></pre>
+
+  <h2>Use</h2>
+<pre><code>blood check   # type check the package
+blood test    # unit tests + live mainnet tests
+blood run     # run the demo in main.blood</code></pre>
+
+<pre><code>let key: [u8; 32] = [0u8; 32]
+key[31] = 1u8
+let addr: [u8; 20] = triblood.crypto.address_from_private(key)?
+std.sys.Stdio.write_out("address: ${triblood.rpc.to_hex_prefixed(addr)}\n")?</code></pre>
+
+  <h2>Before you depend on it</h2>
+  <p class="warn">The pure-Blood u256 and secp256k1 code is not constant-time and has not been audited — don't use it for production key handling. Live tests and the demo hit <code>https://ethereum-rpc.publicnode.com</code>, a rate-limited public endpoint with no availability guarantee.</p>
+
+  <footer>
+    MIT licensed. Built with the Blood toolchain v0.0.25.
+  </footer>
+</main>
+</body>
+</html>
