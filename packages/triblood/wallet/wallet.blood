@@ -1,0 +1,157 @@
+/// A signing account: a private key that never leaves its heap-boxed secret,
+/// plus the high-level sends an application makes with it.
+namespace triblood.wallet
+
+/// A private key and its address. Linear: consume it with `Wallet.wipe`.
+pub linear struct Wallet {
+    priv secret: std.crypto.Secret<[u8; 32]>,
+    priv addr: [u8; 20],
+}
+
+impl std.Show for Wallet {
+    fn show(w: Wallet, mut s: str) {
+        s.push("Wallet(")
+        s.push(triblood.utils.to_checksum(w.addr))
+        s.push(")")
+    }
+}
+
+/// Wrap a 32-byte private key, checking that it is a valid secp256k1 scalar.
+/// The caller still owns its copy of `key` and should wipe it.
+pub fn Wallet.from_private_key(key: [u8; 32]) -> Wallet fails { triblood.crypto.InvalidPrivateKey } {
+    let addr: [u8; 20] = triblood.crypto.address_from_private(key)?
+    let boxed = std.crypto.Secret.init_with<[u8; 32]>([0u8; 32], { mut dst: [u8; 32] =>
+        let _ = std.slice.copy_bytes(mut dst, key)
+    })
+    Wallet { secret: boxed, addr: addr }
+}
+
+/// Wrap a private key written as hex, with or without a `0x` prefix.
+pub fn Wallet.from_hex(key_hex: str) -> Wallet
+    fails { triblood.crypto.InvalidPrivateKey, triblood.rpc.InvalidHex }
+{
+    let bytes: Vec<u8> = triblood.rpc.parse_bytes(key_hex)?
+    if bytes.len() != 32u64 {
+        fail triblood.rpc.InvalidHex { at: bytes.len() }
+    }
+    let key: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut key, bytes)
+    let wallet: Wallet = Wallet.from_private_key(key)?
+    std.mem.volatile_zero(mut key)
+    wallet
+}
+
+/// A new wallet from operating-system entropy.
+pub fn Wallet.create() -> Wallet needs { std.sys.Random } fails { triblood.crypto.InvalidPrivateKey, std.os.Errno } {
+    let key: [u8; 32] = [0u8; 32]
+    let wallet: Wallet = loop {
+        let drawn: Vec<u8> = std.sys.Random.bytes(32u64)?
+        let _ = std.slice.copy_bytes(mut key, drawn)
+        let candidate: Wallet = try {
+            Wallet.from_private_key(key)?
+        } catch {
+            triblood.crypto.InvalidPrivateKey { .. } => continue,
+        }
+        break candidate
+    }
+    std.mem.volatile_zero(mut key)
+    wallet
+}
+
+/// The wallet's address.
+pub fn Wallet.address(w: Wallet) -> [u8; 20] {
+    w.addr
+}
+
+/// The wallet's address as EIP-55 checksummed text.
+pub fn Wallet.address_text(w: Wallet) -> str {
+    triblood.utils.to_checksum(w.addr)
+}
+
+/// Overwrite the stored key and consume the wallet.
+pub fn Wallet.wipe(move w: Wallet) {
+    let Wallet { secret, addr: _addr } = w
+    secret.wipe()
+}
+
+/// Copy the key out for one signing operation. Callers wipe the copy.
+fn expose_key(w: Wallet) -> [u8; 32] {
+    let key: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut key, w.secret.expose_bytes())
+    key
+}
+
+/// Sign a 32-byte digest, returning the 65-byte `r || s || v` signature.
+pub fn Wallet.sign_digest(w: Wallet, digest: [u8; 32]) -> [u8; 65]
+    fails { triblood.crypto.InvalidPrivateKey, triblood.crypto.NotInvertible }
+{
+    let key: [u8; 32] = expose_key(w)
+    let signed = try {
+        triblood.crypto.sign_digest(digest, key)?
+    } catch {
+        triblood.crypto.InvalidPrivateKey { .. } => {
+            std.mem.volatile_zero(mut key)
+            fail triblood.crypto.InvalidPrivateKey {}
+        },
+        triblood.crypto.NotInvertible { .. } => {
+            std.mem.volatile_zero(mut key)
+            fail triblood.crypto.NotInvertible {}
+        },
+    }
+    std.mem.volatile_zero(mut key)
+    triblood.crypto.signature_to_bytes(signed)
+}
+
+/// Sign a message the way `personal_sign` does, returning 65 bytes.
+pub fn Wallet.sign_message(w: Wallet, message: [u8]) -> [u8; 65]
+    fails { triblood.crypto.InvalidPrivateKey, triblood.crypto.NotInvertible }
+{
+    w.sign_digest(triblood.crypto.hash_message(message))?
+}
+
+/// Raw signed transaction bytes.
+pub fn Wallet.sign_transaction(w: Wallet, tx: triblood.tx.Transaction) -> Vec<u8>
+    fails { triblood.crypto.InvalidPrivateKey, triblood.crypto.NotInvertible }
+{
+    let key: [u8; 32] = expose_key(w)
+    let raw = try {
+        triblood.tx.sign_transaction(tx, key)?
+    } catch {
+        triblood.crypto.InvalidPrivateKey { .. } => {
+            std.mem.volatile_zero(mut key)
+            fail triblood.crypto.InvalidPrivateKey {}
+        },
+        triblood.crypto.NotInvertible { .. } => {
+            std.mem.volatile_zero(mut key)
+            fail triblood.crypto.NotInvertible {}
+        },
+    }
+    std.mem.volatile_zero(mut key)
+    raw
+}
+
+/// Sign EIP-712 typed data under the usual four-field domain, the way
+/// `eth_signTypedData_v4` does.
+pub fn Wallet.sign_typed_data(
+    w: Wallet,
+    domain_name: str,
+    domain_version: str,
+    chain_id: u64,
+    verifying_contract: [u8; 20],
+    types: [triblood.abi.StructDef],
+    primary: str,
+    values: [triblood.abi.Value],
+) -> [u8; 65]
+    fails { triblood.crypto.InvalidPrivateKey, triblood.crypto.NotInvertible, triblood.abi.Error }
+{
+    let digest: [u8; 32] = triblood.abi.typed_data_digest(
+        domain_name,
+        domain_version,
+        chain_id,
+        verifying_contract,
+        types,
+        primary,
+        values,
+    )?
+    w.sign_digest(digest)?
+}

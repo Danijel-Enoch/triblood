@@ -17,10 +17,10 @@ test "live deposit contract holds ETH and gas price is nonzero" {
     provide { http.Client.Host } {
         let url: str = "https://ethereum-rpc.publicnode.com"
         let deposit: [u8; 20] = live_deposit_contract()
-        let bal: [u64; 4] = get_balance(url, deposit)?
-        assert !triblood.crypto.is_zero(bal)
-        let gp: [u64; 4] = gas_price(url)?
-        assert !triblood.crypto.is_zero(gp)
+        let bal: uint.U256 = get_balance(url, deposit)?
+        assert !bal.is_zero()
+        let gp: uint.U256 = gas_price(url)?
+        assert !gp.is_zero()
     }
 }
 

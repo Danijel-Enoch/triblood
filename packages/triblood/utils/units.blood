@@ -1,0 +1,96 @@
+/// Decimal conversions between human amounts and base units, the way
+/// `ethers.parseEther` / `ethers.formatUnits` work.
+namespace triblood.utils
+
+/// Parse a decimal string into base units with `decimals` places.
+/// `parse_units("1.5", 18)` is 1500000000000000000. Values are unsigned.
+pub fn parse_units(value: str, decimals: u8) -> uint.U256 fails { std.Malformed, std.Overflow } {
+    let places: u64 = decimals.to_u64()
+    let parts: Vec<str> = value.split(".")
+    if parts.len() == 0u64 || parts.len() > 2u64 {
+        fail std.Malformed { at: 0u64 }
+    }
+    let whole: str = parts[0]
+    let frac: str = if parts.len() == 2u64 { parts[1] } else { "" }
+    if frac.len > places {
+        fail std.Malformed { at: whole.len + 1u64 + places }
+    }
+    if whole.len == 0u64 && frac.len == 0u64 {
+        fail std.Malformed { at: 0u64 }
+    }
+    let digits: str = ""
+    digits.push(whole)
+    digits.push(frac)
+    for _i in 0..(places - frac.len) {
+        digits.push_byte(48u8)
+    }
+    uint.U256.parse_dec(digits)?
+}
+
+/// Parse a decimal ether string into wei.
+pub fn parse_ether(value: str) -> uint.U256 fails { std.Malformed, std.Overflow } {
+    parse_units(value, 18u8)?
+}
+
+/// Parse a decimal gwei string into wei.
+pub fn parse_gwei(value: str) -> uint.U256 fails { std.Malformed, std.Overflow } {
+    parse_units(value, 9u8)?
+}
+
+/// Format base units as a decimal string with `decimals` places. Trailing
+/// fraction zeros are dropped, but the point and one digit always remain:
+/// `format_units(1000000000000000000, 18)` is "1.0".
+pub fn format_units(value: uint.U256, decimals: u8) -> str fails { std.Overflow } {
+    let buf: [u8; 78] = [0u8; 78]
+    let n: u64 = value.format_dec_into(mut buf)?
+    let places: u64 = decimals.to_u64()
+
+    let out: str = ""
+    if n > places {
+        for i in 0..(n - places) {
+            out.push_byte(buf[i])
+        }
+    } else {
+        out.push_byte(48u8)
+    }
+    out.push_byte(46u8)
+
+    // Fraction digits, left-padded when the value has fewer digits than places.
+    let frac: str = ""
+    if places > n {
+        for _i in 0..(places - n) {
+            frac.push_byte(48u8)
+        }
+        for i in 0..n {
+            frac.push_byte(buf[i])
+        }
+    } else {
+        for i in (n - places)..n {
+            frac.push_byte(buf[i])
+        }
+    }
+    if frac.len == 0u64 {
+        frac.push_byte(48u8)
+    }
+    let keep: u64 = 1u64
+    for i in 0..frac.len {
+        if frac.byte(frac.len - 1u64 - i) != 48u8 {
+            keep = frac.len - i
+            break
+        }
+    }
+    for i in 0..keep {
+        out.push_byte(frac.byte(i))
+    }
+    out
+}
+
+/// Format wei as a decimal ether string.
+pub fn format_ether(value: uint.U256) -> str fails { std.Overflow } {
+    format_units(value, 18u8)?
+}
+
+/// Format wei as a decimal gwei string.
+pub fn format_gwei(value: uint.U256) -> str fails { std.Overflow } {
+    format_units(value, 9u8)?
+}

@@ -1,6 +1,7 @@
 namespace triblood
 
-// Live demo: derive an address from private key 1, then read mainnet state.
+// Live demo: derive an address, read mainnet, read a token, and build and sign
+// a transaction offline. Nothing is broadcast.
 fn main() needs { std.sys.Stdio } fails {
     std.sys.IoError,
     http.ClientError,
@@ -8,35 +9,71 @@ fn main() needs { std.sys.Stdio } fails {
     triblood.rpc.RpcError,
     std.json.Bad,
     triblood.rpc.InvalidHex,
-    triblood.rpc.AbiError,
+    triblood.abi.Error,
     std.Malformed,
+    std.Overflow,
     triblood.crypto.InvalidPrivateKey,
+    triblood.crypto.NotInvertible,
+    triblood.crypto.BadSignature,
+    triblood.utils.InvalidAddress,
 } {
-    // Private key 1 is 31 zero bytes followed by 1.
+    let url: str = "https://ethereum-rpc.publicnode.com"
+    let usdc: [u8; 20] = triblood.utils.get_address("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")?
+    let holder: [u8; 20] = triblood.utils.get_address("0xd8da6bf26964af9d7eed9e03e53415d37aa96045")?
+
+    // A wallet from a private key. Key 1 is 31 zero bytes followed by 1.
     let key: [u8; 32] = [0u8; 32]
     key[31] = 1u8
-    let addr: [u8; 20] = triblood.crypto.address_from_private(key)?
-    let addr_hex: str = triblood.rpc.to_hex_prefixed(addr)
-    std.sys.Stdio.write_out("address: ${addr_hex}\n")?
+    let wallet: triblood.wallet.Wallet = triblood.wallet.Wallet.from_private_key(key)?
+    defer wallet.wipe()
+    std.sys.Stdio.write_out("wallet: ${wallet.address_text()}\n")?
 
-    let url: str = "https://ethereum-rpc.publicnode.com"
-    // USDC on Ethereum mainnet.
-    let usdc: [u8; 20] = [0xa0u8, 0xb8u8, 0x69u8, 0x91u8, 0xc6u8, 0x21u8, 0x8bu8, 0x36u8, 0xc1u8, 0xd1u8, 0x9du8, 0x4au8, 0x2eu8, 0x9eu8, 0xb0u8, 0xceu8, 0x36u8, 0x06u8, 0xebu8, 0x48u8]
+    // Sign a message, then recover the signer from the signature alone.
+    let message: Vec<u8> = std.bytes.of_str("Hello, Ethereum!")
+    let signature: [u8; 65] = wallet.sign_message(message)?
+    std.sys.Stdio.write_out("signature: ${triblood.rpc.to_hex_prefixed(signature)}\n")?
+    let signer: [u8; 20] = triblood.crypto.recover_message_address(
+        message,
+        triblood.crypto.signature_from_bytes(signature)?,
+    )?
+    std.sys.Stdio.write_out("recovered: ${triblood.utils.to_checksum(signer)}\n")?
 
     provide { http.Client.Host } {
-        let id: u64 = triblood.rpc.chain_id(url)?
-        std.sys.Stdio.write_out("chain id: ${id}\n")?
-
+        let chain: u64 = triblood.rpc.chain_id(url)?
         let block: u64 = triblood.rpc.block_number(url)?
-        std.sys.Stdio.write_out("block number: ${block}\n")?
+        std.sys.Stdio.write_out("chain ${chain}, block ${block}\n")?
 
+        let balance: uint.U256 = triblood.rpc.get_balance(url, holder)?
+        std.sys.Stdio.write_out("balance of ${triblood.utils.to_checksum(holder)}: ${triblood.utils.format_ether(balance)?} ETH\n")?
+
+        let fees: triblood.rpc.FeeData = triblood.rpc.fee_data(url)?
+        std.sys.Stdio.write_out("fees: max ${triblood.utils.format_gwei(fees.max_fee_per_gas)?} gwei, priority ${triblood.utils.format_gwei(fees.max_priority_fee_per_gas)?} gwei\n")?
+
+        // ERC-20 reads through the generic contract layer.
         let sym: str = triblood.contracts.symbol(url, usdc)?
-        let token_name: str = triblood.contracts.name(url, usdc)?
         let dec: u8 = triblood.contracts.decimals(url, usdc)?
-        std.sys.Stdio.write_out("USDC: symbol=${sym} name=${token_name} decimals=${dec}\n")?
+        let supply: uint.U256 = triblood.contracts.total_supply(url, usdc)?
+        std.sys.Stdio.write_out("${sym}: ${triblood.utils.format_units(supply, dec)?} total supply\n")?
+        std.sys.Stdio.write_out("${sym} balance: ${triblood.contracts.balance_text(url, usdc, holder)?}\n")?
 
-        let ts: [u64; 4] = triblood.contracts.total_supply(url, usdc)?
-        let ts_hex: str = triblood.rpc.u256_to_hex(ts)
-        std.sys.Stdio.write_out("USDC total supply: ${ts_hex}\n")?
+        // Build and sign a token transfer without broadcasting it.
+        let tx: triblood.tx.Transaction = triblood.tx.eip1559_tx(
+            chain,
+            triblood.rpc.get_transaction_count(url, wallet.address())?,
+            .Some(usdc),
+            uint.U256.ZERO,
+            triblood.abi.encode_call(
+                "transfer(address,uint256)",
+                [
+                    triblood.abi.Value.Address { value: holder },
+                    triblood.abi.Value.Uint { value: triblood.utils.parse_units("1.5", dec)? },
+                ],
+            )?,
+            80000u64,
+            fees.max_fee_per_gas,
+            fees.max_priority_fee_per_gas,
+        )
+        let raw: Vec<u8> = wallet.sign_transaction(tx)?
+        std.sys.Stdio.write_out("signed transfer: ${triblood.rpc.to_hex_prefixed(triblood.tx.transaction_hash(raw))} (${raw.len()} bytes, not broadcast)\n")?
     }
 }

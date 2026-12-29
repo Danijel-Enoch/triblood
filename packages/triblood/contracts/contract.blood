@@ -1,0 +1,84 @@
+/// Call any contract by signature, the way `ethers.Contract` does, with the
+/// arguments and results carried as `triblood.abi.Value`.
+namespace triblood.contracts
+
+/// Everything a contract call can fail with.
+pub struct CallFailed {
+    reason: str,
+}
+
+/// Call a view function and decode its outputs.
+/// `signature` is `"balanceOf(address)"`, `returns` is `"(uint256)"`.
+pub fn read(url: str, to: [u8; 20], signature: str, args: [triblood.abi.Value], returns: str) -> Vec<triblood.abi.Value>
+    needs { http.Client }
+    fails {
+        http.ClientError,
+        http.InvalidHeader,
+        triblood.rpc.RpcError,
+        std.json.Bad,
+        triblood.rpc.InvalidHex,
+        triblood.abi.Error,
+    }
+{
+    let data: Vec<u8> = triblood.abi.encode_call(signature, args)?
+    let result: Vec<u8> = triblood.rpc.call(url, to, data)?
+    triblood.abi.decode(returns, result)?
+}
+
+/// Call a view function as `from`, for contracts that read `msg.sender`.
+pub fn read_as(url: str, from: [u8; 20], to: [u8; 20], signature: str, args: [triblood.abi.Value], returns: str) -> Vec<triblood.abi.Value>
+    needs { http.Client }
+    fails {
+        http.ClientError,
+        http.InvalidHeader,
+        triblood.rpc.RpcError,
+        std.json.Bad,
+        triblood.rpc.InvalidHex,
+        triblood.abi.Error,
+    }
+{
+    let data: Vec<u8> = triblood.abi.encode_call(signature, args)?
+    let result: Vec<u8> = triblood.rpc.call_from(url, .Some(from), to, uint.U256.ZERO, data)?
+    triblood.abi.decode(returns, result)?
+}
+
+/// Gas a state-changing call would use.
+pub fn estimate(url: str, from: [u8; 20], to: [u8; 20], signature: str, args: [triblood.abi.Value], value: uint.U256) -> u64
+    needs { http.Client }
+    fails {
+        http.ClientError,
+        http.InvalidHeader,
+        triblood.rpc.RpcError,
+        std.json.Bad,
+        triblood.rpc.InvalidHex,
+        triblood.abi.Error,
+    }
+{
+    let data: Vec<u8> = triblood.abi.encode_call(signature, args)?
+    triblood.rpc.estimate_gas(url, .Some(from), to, value, data)?
+}
+
+/// Send a state-changing call and return the transaction hash.
+pub fn write(
+    w: triblood.wallet.Wallet,
+    url: str,
+    to: [u8; 20],
+    signature: str,
+    args: [triblood.abi.Value],
+    value: uint.U256,
+) -> [u8; 32]
+    needs { http.Client }
+    fails {
+        http.ClientError,
+        http.InvalidHeader,
+        triblood.rpc.RpcError,
+        std.json.Bad,
+        triblood.rpc.InvalidHex,
+        triblood.abi.Error,
+        triblood.crypto.InvalidPrivateKey,
+        triblood.crypto.NotInvertible,
+    }
+{
+    let data: Vec<u8> = triblood.abi.encode_call(signature, args)?
+    w.send(url, to, value, move data)?
+}

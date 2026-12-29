@@ -1,0 +1,325 @@
+/// Solidity ABI types and values, and a parser for human-readable signatures
+/// such as `"transfer(address,uint256)"` or `"(uint256,string)"`.
+namespace triblood.abi
+
+pub struct Error {
+    reason: str,
+}
+
+/// A Solidity type. `Array` and `FixedArray` hold their item type in a
+/// one-element `Vec` because an enum cannot contain itself by value.
+pub enum Type {
+    Uint { bits: u64 },
+    Int { bits: u64 },
+    Address,
+    Bool,
+    FixedBytes { size: u64 },
+    Bytes,
+    Str,
+    Array { item: Vec<Type> },
+    FixedArray { item: Vec<Type>, size: u64 },
+    Tuple { items: Vec<Type> },
+}
+
+/// A decoded or to-be-encoded value. `Int` holds the two's-complement bits.
+pub enum Value {
+    Uint { value: uint.U256 },
+    Int { bits: uint.U256 },
+    Address { value: [u8; 20] },
+    Bool { value: bool },
+    FixedBytes { value: Vec<u8> },
+    Bytes { value: Vec<u8> },
+    Str { value: str },
+    Array { values: Vec<Value> },
+    FixedArray { values: Vec<Value> },
+    Tuple { values: Vec<Value> },
+}
+
+/// `Value.Uint` from a u64.
+pub fn uint_of(value: u64) -> Value {
+    Value.Uint { value: uint.U256.from_u64(value) }
+}
+
+/// `Value.Int` from a signed 64-bit integer, sign-extended to 256 bits.
+pub fn int_of(value: i64) -> Value {
+    if value < 0i64 {
+        let magnitude: uint.U256 = uint.U256.from_u64((0i64 - value).to_u64())
+        Value.Int { bits: magnitude.wrapping_neg() }
+    } else {
+        Value.Int { bits: uint.U256.from_u64(value.to_u64()) }
+    }
+}
+
+/// True when the two's-complement value is negative.
+pub fn is_negative(bits: uint.U256) -> bool {
+    bits.to_be_bytes()[0] >= 0x80u8
+}
+
+pub fn Value.as_uint(v: Value) -> uint.U256 fails { Error } {
+    match v {
+        .Uint { value: value } => value,
+        .Int { bits: bits } => bits,
+        _ => fail Error { reason: "value is not an integer" },
+    }
+}
+
+pub fn Value.as_u64(v: Value) -> u64 fails { Error, std.Overflow } {
+    v.as_uint()?.to_u64_checked()?
+}
+
+pub fn Value.as_address(v: Value) -> [u8; 20] fails { Error } {
+    match v {
+        .Address { value: value } => value,
+        _ => fail Error { reason: "value is not an address" },
+    }
+}
+
+pub fn Value.as_bool(v: Value) -> bool fails { Error } {
+    match v {
+        .Bool { value: value } => value,
+        _ => fail Error { reason: "value is not a bool" },
+    }
+}
+
+pub fn Value.as_str(v: Value) -> str fails { Error } {
+    match v {
+        .Str { value: value } => value.clone(),
+        _ => fail Error { reason: "value is not a string" },
+    }
+}
+
+pub fn Value.as_bytes(v: Value) -> Vec<u8> fails { Error } {
+    match v {
+        .Bytes { value: value } => value.clone(),
+        .FixedBytes { value: value } => value.clone(),
+        _ => fail Error { reason: "value is not bytes" },
+    }
+}
+
+pub fn Value.as_values(v: Value) -> Vec<Value> fails { Error } {
+    match v {
+        .Array { values: values } => values.clone(),
+        .FixedArray { values: values } => values.clone(),
+        .Tuple { values: values } => values.clone(),
+        _ => fail Error { reason: "value is not a sequence" },
+    }
+}
+
+// ---- signature parsing ----
+
+fn is_digit(c: u8) -> bool {
+    c >= 48u8 && c <= 57u8
+}
+
+/// Split a parameter list on top-level commas. `s` excludes the outer brackets.
+fn split_params(s: str) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    let depth: u64 = 0u64
+    let start: u64 = 0u64
+    for i in 0..s.len {
+        let c: u8 = s.byte(i)
+        if c == 40u8 {
+            depth = depth + 1u64
+        } else if c == 41u8 {
+            if depth == 0u64 {
+                fail Error { reason: "unbalanced ) in signature" }
+            }
+            depth = depth - 1u64
+        } else if c == 44u8 && depth == 0u64 {
+            out.push(slice_str(s, start, i))
+            start = i + 1u64
+        }
+    }
+    if depth != 0u64 {
+        fail Error { reason: "unbalanced ( in signature" }
+    }
+    out.push(slice_str(s, start, s.len))
+    out
+}
+
+fn slice_str(s: str, from: u64, to: u64) -> str {
+    let out: str = ""
+    for i in from..to {
+        out.push_byte(s.byte(i))
+    }
+    out.trim()
+}
+
+fn parse_uint_suffix(s: str, name_len: u64, default_bits: u64) -> u64 fails { Error } {
+    if s.len == name_len {
+        return default_bits
+    }
+    let bits: u64 = 0u64
+    for i in name_len..s.len {
+        if !is_digit(s.byte(i)) {
+            fail Error { reason: "bad bit width in '${s}'" }
+        }
+        bits = bits * 10u64 + (s.byte(i) - 48u8).to_u64()
+    }
+    if bits == 0u64 || bits > 256u64 || bits % 8u64 != 0u64 {
+        fail Error { reason: "bad bit width in '${s}'" }
+    }
+    bits
+}
+
+fn starts_with(s: str, prefix: str) -> bool {
+    if s.len < prefix.len {
+        return false
+    }
+    for i in 0..prefix.len {
+        if s.byte(i) != prefix.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+/// Parse one type, for example `"uint256"`, `"address[]"`, `"(uint8,bytes)[2]"`.
+pub fn parse_type(spec: str) -> Type fails { Error } {
+    let s: str = spec.trim()
+    if s.len == 0u64 {
+        fail Error { reason: "empty type" }
+    }
+    // Trailing [] or [k] binds last, so peel it off first.
+    if s.byte(s.len - 1u64) == 93u8 {
+        let open: u64 = s.len
+        let depth: u64 = 0u64
+        for i in 0..s.len {
+            let at: u64 = s.len - 1u64 - i
+            let c: u8 = s.byte(at)
+            if c == 93u8 {
+                depth = depth + 1u64
+            } else if c == 91u8 {
+                depth = depth - 1u64
+                if depth == 0u64 {
+                    open = at
+                    break
+                }
+            }
+        }
+        if open == s.len {
+            fail Error { reason: "unbalanced [ in '${spec}'" }
+        }
+        let inner: Type = parse_type(slice_str(s, 0u64, open))?
+        let count: str = slice_str(s, open + 1u64, s.len - 1u64)
+        let item: Vec<Type> = [inner]
+        if count.len == 0u64 {
+            return Type.Array { item: item }
+        }
+        let size: u64 = 0u64
+        for i in 0..count.len {
+            if !is_digit(count.byte(i)) {
+                fail Error { reason: "bad array length in '${spec}'" }
+            }
+            size = size * 10u64 + (count.byte(i) - 48u8).to_u64()
+        }
+        return Type.FixedArray { item: item, size: size }
+    }
+    if s.byte(0u64) == 40u8 {
+        if s.byte(s.len - 1u64) != 41u8 {
+            fail Error { reason: "unbalanced ( in '${spec}'" }
+        }
+        return Type.Tuple { items: parse_params(slice_str(s, 1u64, s.len - 1u64))? }
+    }
+    if s == "address" {
+        return Type.Address
+    }
+    if s == "bool" {
+        return Type.Bool
+    }
+    if s == "string" {
+        return Type.Str
+    }
+    if s == "bytes" {
+        return Type.Bytes
+    }
+    if starts_with(s, "bytes") {
+        let size: u64 = parse_uint_suffix(s, 5u64, 0u64)?
+        if size == 0u64 || size > 32u64 {
+            fail Error { reason: "bad fixed bytes size in '${spec}'" }
+        }
+        return Type.FixedBytes { size: size }
+    }
+    if starts_with(s, "uint") {
+        return Type.Uint { bits: parse_uint_suffix(s, 4u64, 256u64)? }
+    }
+    if starts_with(s, "int") {
+        return Type.Int { bits: parse_uint_suffix(s, 3u64, 256u64)? }
+    }
+    fail Error { reason: "unknown type '${spec}'" }
+}
+
+/// Parse a comma-separated parameter list, with or without outer parentheses.
+/// An empty list yields no types.
+pub fn parse_params(spec: str) -> Vec<Type> fails { Error } {
+    let s: str = spec.trim()
+    if s.len >= 2u64 && s.byte(0u64) == 40u8 && s.byte(s.len - 1u64) == 41u8 {
+        return parse_params(slice_str(s, 1u64, s.len - 1u64))?
+    }
+    let out: Vec<Type> = []
+    if s.len == 0u64 {
+        return out
+    }
+    let parts: Vec<str> = split_params(s)?
+    for i in 0..parts.len() {
+        out.push(parse_type(parts[i])?)
+    }
+    out
+}
+
+/// Parse `"name(type,...)"` into its name and parameter types.
+pub fn parse_signature(signature: str) -> (str, Vec<Type>) fails { Error } {
+    let s: str = signature.trim()
+    let open: u64 = s.len
+    for i in 0..s.len {
+        if s.byte(i) == 40u8 {
+            open = i
+            break
+        }
+    }
+    if open == s.len || s.byte(s.len - 1u64) != 41u8 {
+        fail Error { reason: "signature must look like name(type,...)" }
+    }
+    (slice_str(s, 0u64, open), parse_params(slice_str(s, open + 1u64, s.len - 1u64))?)
+}
+
+/// Canonical text of a type, as it appears in a selector preimage.
+pub fn Type.show_abi(t: Type) -> str {
+    match t {
+        .Uint { bits: bits } => "uint${bits}",
+        .Int { bits: bits } => "int${bits}",
+        .Address => "address",
+        .Bool => "bool",
+        .FixedBytes { size: size } => "bytes${size}",
+        .Bytes => "bytes",
+        .Str => "string",
+        .Array { item: item } => "${item[0].show_abi()}[]",
+        .FixedArray { item: item, size: size } => "${item[0].show_abi()}[${size}]",
+        .Tuple { items: items } => {
+            let out: str = "("
+            for i in 0..items.len() {
+                if i > 0u64 {
+                    out.push(",")
+                }
+                out.push(items[i].show_abi())
+            }
+            out.push(")")
+            out
+        },
+    }
+}
+
+/// Canonical signature text, with `uint`/`int` expanded to 256 bits.
+pub fn canonical_signature(signature: str) -> str fails { Error } {
+    let (name, types) = parse_signature(signature)?
+    let out: str = name
+    out.push("(")
+    for i in 0..types.len() {
+        if i > 0u64 {
+            out.push(",")
+        }
+        out.push(types[i].show_abi())
+    }
+    out.push(")")
+    out
+}

@@ -1,0 +1,70 @@
+namespace triblood.utils
+
+// Expected values produced with ethers v6.
+
+test "parse_units matches ethers" {
+    assert parse_ether("1")? == uint.U256.parse_dec("1000000000000000000")?
+    assert parse_ether("0.000000000000000001")? == uint.U256.ONE
+    assert parse_ether("123456.789")? == uint.U256.parse_dec("123456789000000000000000")?
+    assert parse_gwei("25.5")? == uint.U256.parse_dec("25500000000")?
+    assert parse_units("1234.5678", 6u8)? == uint.U256.parse_dec("1234567800")?
+    assert parse_units("0", 18u8)? == uint.U256.ZERO
+    assert parse_units(".5", 18u8)? == uint.U256.parse_dec("500000000000000000")?
+    assert parse_units("7", 0u8)? == uint.U256.parse_dec("7")?
+}
+
+test "parse_units rejects too many places and junk" {
+    let too_many: u64 = try {
+        let _ = parse_units("1.0000001", 6u8)?
+        0
+    } catch {
+        std.Malformed { .. } => 1,
+        std.Overflow { .. } => 2,
+    }
+    assert too_many == 1
+
+    let two_dots: u64 = try {
+        let _ = parse_ether("1.2.3")?
+        0
+    } catch {
+        std.Malformed { .. } => 1,
+        std.Overflow { .. } => 2,
+    }
+    assert two_dots == 1
+
+    let junk: u64 = try {
+        let _ = parse_ether("abc")?
+        0
+    } catch {
+        std.Malformed { .. } => 1,
+        std.Overflow { .. } => 2,
+    }
+    assert junk == 1
+
+    let empty: u64 = try {
+        let _ = parse_ether("")?
+        0
+    } catch {
+        std.Malformed { .. } => 1,
+        std.Overflow { .. } => 2,
+    }
+    assert empty == 1
+}
+
+test "format_units matches ethers" {
+    assert format_ether(uint.U256.ONE)? == "0.000000000000000001"
+    assert format_ether(uint.U256.parse_dec("1000000000000000000")?)? == "1.0"
+    assert format_ether(uint.U256.parse_dec("1234567890123456789")?)? == "1.234567890123456789"
+    assert format_units(uint.U256.parse_dec("1234567890")?, 6u8)? == "1234.56789"
+    assert format_ether(uint.U256.ZERO)? == "0.0"
+    assert format_units(uint.U256.parse_dec("42")?, 0u8)? == "42.0"
+    assert format_ether(uint.U256.MAX)? == "115792089237316195423570985008687907853269984665640564039457.584007913129639935"
+}
+
+test "parse and format round trip" {
+    let values: Vec<str> = ["0.0", "1.0", "0.1", "12345.6789", "0.000000000000000001", "1000000.0"]
+    for i in 0..values.len() {
+        let wei: uint.U256 = parse_ether(values[i])?
+        assert format_ether(wei)? == values[i]
+    }
+}

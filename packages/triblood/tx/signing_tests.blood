@@ -12,15 +12,15 @@ priv fn test_to() -> [u8; 20] {
 }
 
 priv fn test_tx() -> Transaction {
-    Transaction {
-        nonce: 9u64,
-        gas_price: [0x4A817C800u64, 0u64, 0u64, 0u64],
-        gas_limit: 21000u64,
-        to: .Some(test_to()),
-        value: [0x0DE0B6B3A7640000u64, 0u64, 0u64, 0u64],
-        data: [],
-        chain_id: 1u64,
-    }
+    legacy_tx(
+        1u64,
+        9u64,
+        .Some(test_to()),
+        uint.U256.from_u64(0x0DE0B6B3A7640000u64),
+        [],
+        21000u64,
+        uint.U256.from_u64(0x4A817C800u64),
+    )
 }
 
 test "signs a legacy EIP-155 transaction" {
@@ -38,4 +38,76 @@ test "transaction signing is deterministic" {
 test "signing hash is stable" {
     let h = signing_hash(test_tx())
     assert h.len == 32u64
+}
+
+// EIP-1559 vectors produced with ethers v6, private key 0x00..01.
+
+priv fn key_one() -> [u8; 32] {
+    let key: [u8; 32] = [0u8; 32]
+    key[31] = 1u8
+    key
+}
+
+test "signs an EIP-1559 transaction" {
+    let tx: Transaction = eip1559_tx(
+        1u64,
+        7u64,
+        .Some(test_to()),
+        triblood.utils.parse_ether("0.01")?,
+        [],
+        21000u64,
+        triblood.utils.parse_gwei("30")?,
+        triblood.utils.parse_gwei("1.5")?,
+    )
+    assert triblood.rpc.to_hex_prefixed(unsigned_serialized(tx))
+        == "0x02ef01078459682f008506fc23ac00825208943535353535353535353535353535353535353535872386f26fc1000080c0"
+
+    let raw: Vec<u8> = sign_transaction(tx, key_one())?
+    assert triblood.rpc.to_hex_prefixed(raw)
+        == "0x02f87201078459682f008506fc23ac00825208943535353535353535353535353535353535353535872386f26fc1000080c001a02dde349705ca91e629fa7fc0310c06b9bb01556a1064746c3cbe5ae892fe66b2a003c1393e6d988a5658ee7077032bcfcc835a3ff55e3ea90f117ca4f833d6333c"
+    assert triblood.rpc.to_hex_prefixed(transaction_hash(raw))
+        == "0xa21a70c11a6bb09f764575289deaa0bd8279a119f13dfbf8e16b11f8cd367717"
+}
+
+test "signs an EIP-1559 contract call built by the ABI coder" {
+    let usdc: [u8; 20] = triblood.utils.get_address("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")?
+    let recipient: [u8; 20] = triblood.utils.get_address("0xd8da6bf26964af9d7eed9e03e53415d37aa96045")?
+    let data: Vec<u8> = triblood.abi.encode_call(
+        "transfer(address,uint256)",
+        [triblood.abi.Value.Address { value: recipient }, triblood.abi.uint_of(1000000u64)],
+    )?
+    assert triblood.rpc.to_hex_prefixed(data)
+        == "0xa9059cbb000000000000000000000000d8da6bf26964af9d7eed9e03e53415d37aa9604500000000000000000000000000000000000000000000000000000000000f4240"
+
+    let tx: Transaction = eip1559_tx(
+        1u64,
+        0u64,
+        .Some(usdc),
+        uint.U256.ZERO,
+        data,
+        100000u64,
+        triblood.utils.parse_gwei("50")?,
+        triblood.utils.parse_gwei("1")?,
+    )
+    let raw: Vec<u8> = sign_transaction(tx, key_one())?
+    assert triblood.rpc.to_hex_prefixed(raw)
+        == "0x02f8b10180843b9aca00850ba43b7400830186a094a0b86991c6218b36c1d19d4a2e9eb0ce3606eb4880b844a9059cbb000000000000000000000000d8da6bf26964af9d7eed9e03e53415d37aa9604500000000000000000000000000000000000000000000000000000000000f4240c080a0c4dae5bc05b5a19261b75e86b041dfa3c07b1c7c0a42f767d8d2eadb5d842d16a0636ef7ab821f34ca9df82393a3ab5beecf27b0690c569ef7f5c712dc6dfe0d25"
+    assert triblood.rpc.to_hex_prefixed(transaction_hash(raw))
+        == "0x4150aa82f7150f1e768cefb0f811c787dc46f29f6973dbe8e7f7077c00339fce"
+}
+
+test "contract creation leaves the to field empty" {
+    let tx: Transaction = eip1559_tx(
+        1u64,
+        0u64,
+        .None,
+        uint.U256.ZERO,
+        triblood.rpc.parse_bytes("0x6000")?,
+        100000u64,
+        triblood.utils.parse_gwei("50")?,
+        triblood.utils.parse_gwei("1")?,
+    )
+    let serialized: str = triblood.rpc.to_hex(unsigned_serialized(tx))
+    // ... gas limit 0x0186a0, empty `to` (0x80), zero value (0x80), then the data.
+    assert serialized == "02d70180843b9aca00850ba43b7400830186a08080826000c0"
 }

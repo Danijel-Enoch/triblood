@@ -1,13 +1,73 @@
 namespace triblood.tx
 
-/// An unsigned Ethereum transaction (legacy / EIP-155 field set).
-/// `gas_price` and `value` are 256-bit quantities as little-endian u64 limbs.
+/// Transaction envelope. Legacy is EIP-155; `Eip1559` is the type-2 envelope
+/// every current network prices with.
+pub enum Kind {
+    Legacy,
+    Eip1559,
+}
+
+/// An unsigned Ethereum transaction. Fields that do not apply to `kind` are
+/// ignored, so `gas_price` is read only for `Legacy` and the two fee caps only
+/// for `Eip1559`.
 pub struct Transaction {
-    pub nonce: u64
-    pub gas_price: [u64; 4]
-    pub gas_limit: u64
-    pub to: Option<[u8; 20]>
-    pub value: [u64; 4]
-    pub data: Vec<u8>
+    pub kind: Kind
     pub chain_id: u64
+    pub nonce: u64
+    pub to: Option<[u8; 20]>
+    pub value: uint.U256
+    pub data: Vec<u8>
+    pub gas_limit: u64
+    pub gas_price: uint.U256
+    pub max_fee_per_gas: uint.U256
+    pub max_priority_fee_per_gas: uint.U256
+}
+
+/// A legacy (EIP-155) transaction.
+pub fn legacy_tx(
+    chain_id: u64,
+    nonce: u64,
+    to: Option<[u8; 20]>,
+    value: uint.U256,
+    move data: Vec<u8>,
+    gas_limit: u64,
+    gas_price: uint.U256,
+) -> Transaction {
+    Transaction {
+        kind: .Legacy,
+        chain_id: chain_id,
+        nonce: nonce,
+        to: to,
+        value: value,
+        data: data,
+        gas_limit: gas_limit,
+        gas_price: gas_price,
+        max_fee_per_gas: uint.U256.ZERO,
+        max_priority_fee_per_gas: uint.U256.ZERO,
+    }
+}
+
+/// A type-2 (EIP-1559) transaction.
+pub fn eip1559_tx(
+    chain_id: u64,
+    nonce: u64,
+    to: Option<[u8; 20]>,
+    value: uint.U256,
+    move data: Vec<u8>,
+    gas_limit: u64,
+    max_fee_per_gas: uint.U256,
+    max_priority_fee_per_gas: uint.U256,
+) -> Transaction {
+    Transaction {
+        kind: .Eip1559,
+        chain_id: chain_id,
+        nonce: nonce,
+        to: to,
+        value: value,
+        data: data,
+        gas_limit: gas_limit,
+        gas_price: uint.U256.ZERO,
+        max_fee_per_gas: max_fee_per_gas,
+        max_priority_fee_per_gas: max_priority_fee_per_gas,
+    }
 }

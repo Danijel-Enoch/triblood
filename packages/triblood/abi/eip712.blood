@@ -1,0 +1,212 @@
+/// EIP-712 typed structured data: the hashes a wallet shows and signs when a
+/// dApp calls `eth_signTypedData_v4`.
+namespace triblood.abi
+
+/// One field of a struct type.
+pub struct Field {
+    name: str,
+    kind: str,
+}
+
+/// A named struct type, with its fields in order.
+pub struct StructDef {
+    name: str,
+    fields: Vec<Field>,
+}
+
+fn find_struct(types: [StructDef], name: str) -> u64 fails { Error } {
+    for i in 0..types.len() {
+        if types[i].name == name {
+            return i
+        }
+    }
+    fail Error { reason: "unknown struct type '${name}'" }
+}
+
+/// Strip one trailing `[]` or `[k]`, leaving the item type.
+fn item_kind(kind: str) -> str {
+    if kind.len == 0u64 || kind.byte(kind.len - 1u64) != 93u8 {
+        return kind.clone()
+    }
+    for i in 0..kind.len {
+        let at: u64 = kind.len - 1u64 - i
+        if kind.byte(at) == 91u8 {
+            let out: str = ""
+            for j in 0..at {
+                out.push_byte(kind.byte(j))
+            }
+            return out
+        }
+    }
+    kind.clone()
+}
+
+fn is_array_kind(kind: str) -> bool {
+    kind.len > 0u64 && kind.byte(kind.len - 1u64) == 93u8
+}
+
+fn is_struct_kind(types: [StructDef], kind: str) -> bool {
+    let base: str = item_kind(kind)
+    for i in 0..types.len() {
+        if types[i].name == base {
+            return true
+        }
+    }
+    false
+}
+
+fn collect_refs(types: [StructDef], name: str, mut found: Vec<str>) fails { Error } {
+    let index: u64 = find_struct(types, name)?
+    for i in 0..types[index].fields.len() {
+        let base: str = item_kind(types[index].fields[i].kind)
+        if is_struct_kind(types, base) {
+            let seen: bool = false
+            for j in 0..found.len() {
+                if found[j] == base {
+                    seen = true
+                    break
+                }
+            }
+            if !seen {
+                found.push(base.clone())
+                collect_refs(types, base, mut found)?
+            }
+        }
+    }
+}
+
+fn render_struct(types: [StructDef], name: str) -> str fails { Error } {
+    let index: u64 = find_struct(types, name)?
+    let out: str = name.clone()
+    out.push("(")
+    for i in 0..types[index].fields.len() {
+        if i > 0u64 {
+            out.push(",")
+        }
+        out.push(types[index].fields[i].kind)
+        out.push(" ")
+        out.push(types[index].fields[i].name)
+    }
+    out.push(")")
+    out
+}
+
+/// `encodeType`: the primary type followed by every referenced type, sorted by name.
+pub fn encode_type(types: [StructDef], primary: str) -> str fails { Error } {
+    let refs: Vec<str> = []
+    collect_refs(types, primary, mut refs)?
+    refs.sort()
+    let out: str = render_struct(types, primary)?
+    for i in 0..refs.len() {
+        if refs[i] != primary {
+            out.push(render_struct(types, refs[i])?)
+        }
+    }
+    out
+}
+
+/// `typeHash`: keccak-256 of `encode_type`.
+pub fn type_hash(types: [StructDef], primary: str) -> [u8; 32] fails { Error } {
+    std.crypto.keccak256(encode_type(types, primary)?)
+}
+
+/// Encode one field value to its 32-byte EIP-712 word.
+fn encode_field(types: [StructDef], kind: str, value: Value) -> [u8; 32] fails { Error } {
+    if is_array_kind(kind) {
+        let items: Vec<Value> = value.as_values()?
+        let inner: str = item_kind(kind)
+        let joined: Vec<u8> = []
+        for i in 0..items.len() {
+            let word: [u8; 32] = encode_field(types, inner, items[i])?
+            for j in 0..32u64 {
+                joined.push(word[j])
+            }
+        }
+        return std.crypto.keccak256(joined)
+    }
+    if is_struct_kind(types, kind) {
+        return hash_struct(types, kind, value.as_values()?)?
+    }
+    if kind == "string" {
+        return std.crypto.keccak256(value.as_str()?)
+    }
+    if kind == "bytes" {
+        return std.crypto.keccak256(value.as_bytes()?)
+    }
+    let encoded: Vec<u8> = encode([value.clone()])?
+    if encoded.len() != 32u64 {
+        fail Error { reason: "'${kind}' is not an atomic EIP-712 type" }
+    }
+    let word: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 {
+        word[i] = encoded[i]
+    }
+    word
+}
+
+/// `hashStruct`: keccak-256 of the type hash followed by the encoded fields,
+/// which must be given in the order the type declares them.
+pub fn hash_struct(types: [StructDef], primary: str, values: [Value]) -> [u8; 32] fails { Error } {
+    let index: u64 = find_struct(types, primary)?
+    if types[index].fields.len() != values.len() {
+        fail Error { reason: "'${primary}' has ${types[index].fields.len()} fields, got ${values.len()} values" }
+    }
+    let buffer: Vec<u8> = []
+    let head: [u8; 32] = type_hash(types, primary)?
+    for i in 0..32u64 {
+        buffer.push(head[i])
+    }
+    for i in 0..values.len() {
+        let word: [u8; 32] = encode_field(types, types[index].fields[i].kind, values[i])?
+        for j in 0..32u64 {
+            buffer.push(word[j])
+        }
+    }
+    std.crypto.keccak256(buffer)
+}
+
+/// The digest `eth_signTypedData_v4` signs: keccak256(0x19 0x01 || domain || message).
+pub fn typed_data_hash(domain_separator: [u8; 32], message_hash: [u8; 32]) -> [u8; 32] {
+    let buffer: Vec<u8> = [0x19u8, 0x01u8]
+    for i in 0..32u64 {
+        buffer.push(domain_separator[i])
+    }
+    for i in 0..32u64 {
+        buffer.push(message_hash[i])
+    }
+    std.crypto.keccak256(buffer)
+}
+
+/// The usual four-field EIP712Domain separator.
+pub fn domain_separator(name: str, version: str, chain_id: u64, verifying_contract: [u8; 20]) -> [u8; 32] fails { Error } {
+    let fields: Vec<Field> = [
+        Field { name: "name", kind: "string" },
+        Field { name: "version", kind: "string" },
+        Field { name: "chainId", kind: "uint256" },
+        Field { name: "verifyingContract", kind: "address" },
+    ]
+    let types: Vec<StructDef> = [StructDef { name: "EIP712Domain", fields: fields }]
+    let values: Vec<Value> = [
+        Value.Str { value: name.clone() },
+        Value.Str { value: version.clone() },
+        uint_of(chain_id),
+        Value.Address { value: verifying_contract },
+    ]
+    hash_struct(types, "EIP712Domain", values)?
+}
+
+/// Digest for a message under the usual four-field domain.
+pub fn typed_data_digest(
+    domain_name: str,
+    domain_version: str,
+    chain_id: u64,
+    verifying_contract: [u8; 20],
+    types: [StructDef],
+    primary: str,
+    values: [Value],
+) -> [u8; 32] fails { Error } {
+    typed_data_hash(
+        domain_separator(domain_name, domain_version, chain_id, verifying_contract)?,
+        hash_struct(types, primary, values)?,
+    )
+}

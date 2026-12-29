@@ -1,19 +1,45 @@
+/// Ethereum JSON-RPC 2.0 over the native `http` package: the reads and writes
+/// an application needs, with results read through `std.json.Cursor`.
 namespace triblood.rpc
 
 pub struct RpcError {
     message: str,
 }
 
-@derive(std.Json)
-struct RpcErrBody {
-    code: i64 = 0,
-    message: str = "",
+/// A log entry from a receipt or `eth_getLogs`.
+pub struct Log {
+    address: [u8; 20],
+    topics: Vec<[u8; 32]>,
+    data: Vec<u8>,
+    block_number: u64,
+    transaction_hash: [u8; 32],
+    log_index: u64,
 }
 
-@derive(std.Json)
-struct RpcEnvelope {
-    result: Option<str> = .None,
-    error: Option<RpcErrBody> = .None,
+/// A mined transaction's receipt. `status` is 1 for success and 0 for a revert.
+pub struct Receipt {
+    transaction_hash: [u8; 32],
+    block_number: u64,
+    status: u64,
+    gas_used: u64,
+    effective_gas_price: uint.U256,
+    contract_address: Option<[u8; 20]>,
+    logs: Vec<Log>,
+}
+
+/// Block header fields an application usually needs.
+pub struct Block {
+    number: u64,
+    timestamp: u64,
+    base_fee_per_gas: uint.U256,
+    hash: [u8; 32],
+}
+
+/// Current fees, the way `ethers.getFeeData` reports them.
+pub struct FeeData {
+    gas_price: uint.U256,
+    max_fee_per_gas: uint.U256,
+    max_priority_fee_per_gas: uint.U256,
 }
 
 fn valid_method(m: str) -> bool {
@@ -32,27 +58,29 @@ fn valid_method(m: str) -> bool {
     true
 }
 
-fn parse_envelope(text: str) -> str fails { RpcError, std.json.Bad } {
-    let env: RpcEnvelope = std.json.decode<RpcEnvelope>(text)?
-    match env.error {
-        .Some(err_body) => {
-            if err_body.code != 0i64 || err_body.message != "" {
-                let msg: str = err_body.message
-                if msg == "" {
-                    msg = "RPC error code ${err_body.code}"
-                }
-                fail RpcError { message: msg }
-            }
-        },
-        .None => {},
+/// Block tags are passed straight into the request body, so only the literal
+/// tags and hex quantities are accepted.
+fn valid_block_tag(tag: str) -> bool {
+    if tag == "latest" || tag == "earliest" || tag == "pending" || tag == "safe" || tag == "finalized" {
+        return true
     }
-    match env.result {
-        .Some(result) => result,
-        .None => fail RpcError { message: "missing result" },
+    if tag.len < 3u64 || tag.byte(0u64) != 48u8 || tag.byte(1u64) != 120u8 {
+        return false
     }
+    for i in 2..tag.len {
+        let c: u8 = tag.byte(i)
+        let hex: bool = (c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8) || (c >= 65u8 && c <= 70u8)
+        if !hex {
+            return false
+        }
+    }
+    true
 }
 
-fn post_json(url: str, body: str) -> str needs { http.Client } fails { http.ClientError, http.InvalidHeader, RpcError } {
+fn post_json(url: str, body: str) -> str
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError }
+{
     let req = http.ClientRequest.post(url)
         .with_header("Content-Type", "application/json")?
         .with_text_body(body)
@@ -63,72 +91,391 @@ fn post_json(url: str, body: str) -> str needs { http.Client } fails { http.Clie
     resp.text()?
 }
 
-/// Perform a JSON-RPC request and return the raw "result" string.
-/// `params_json` must be a valid JSON array supplied by the caller.
+/// A cursor over the `result` member, failing on a JSON-RPC `error`.
+fn result_cursor(json: [u8]) -> std.json.Cursor from { json } fails { RpcError, std.json.Bad } {
+    let cur: std.json.Cursor = std.json.Cursor.new(json)
+    match cur.opt_field("error")? {
+        .Some(err) => {
+            let msg: str = err.str_or("message", "")?
+            if msg == "" {
+                let code: i64 = err.i64_or("code", 0i64)?
+                fail RpcError { message: "RPC error code ${code}" }
+            }
+            fail RpcError { message: msg }
+        },
+        .None => {},
+    }
+    match cur.opt_field("result")? {
+        .Some(result) => result,
+        .None => fail RpcError { message: "missing result" },
+    }
+}
+
+fn body_of(method: str, params_json: str) -> str fails { RpcError } {
+    if !valid_method(method) {
+        fail RpcError { message: "invalid RPC method name" }
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"${method}\",\"params\":${params_json}}"
+}
+
+/// Perform a JSON-RPC request whose result is a JSON string, such as a hex
+/// quantity, and return it unquoted.
 pub fn request(url: str, method: str, params_json: str) -> str
     needs { http.Client }
     fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad }
 {
-    if !valid_method(method) {
-        fail RpcError { message: "invalid RPC method name" }
-    }
-    let body: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"${method}\",\"params\":${params_json}}"
-    let text: str = post_json(url, body)?
-    parse_envelope(text)?
+    let text: str = post_json(url, body_of(method, params_json)?)?
+    result_cursor(std.bytes.of_str(text))?.as_str()?
 }
+
+/// Perform a JSON-RPC request and return the raw JSON text of `result`, for
+/// methods this module does not wrap.
+pub fn request_json(url: str, method: str, params_json: str) -> str
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, std.Malformed }
+{
+    let text: str = post_json(url, body_of(method, params_json)?)?
+    std.text.from_utf8_slice(result_cursor(std.bytes.of_str(text))?.raw()?)?
+}
+
+// ---- chain and account reads ----
 
 pub fn block_number(url: str) -> u64
     needs { http.Client }
     fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
 {
-    let result: str = request(url, "eth_blockNumber", "[]")?
-    parse_u64(result)?
+    parse_u64(request(url, "eth_blockNumber", "[]")?)?
 }
 
 pub fn chain_id(url: str) -> u64
     needs { http.Client }
     fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
 {
-    let result: str = request(url, "eth_chainId", "[]")?
-    parse_u64(result)?
+    parse_u64(request(url, "eth_chainId", "[]")?)?
 }
 
-pub fn gas_price(url: str) -> [u64; 4]
+pub fn gas_price(url: str) -> uint.U256
     needs { http.Client }
     fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
 {
-    let result: str = request(url, "eth_gasPrice", "[]")?
-    parse_u256(result)?
+    uint.U256.from_limbs(parse_u256(request(url, "eth_gasPrice", "[]")?)?)
 }
 
-pub fn get_balance(url: str, address: [u8; 20]) -> [u64; 4]
+/// `eth_maxPriorityFeePerGas`, falling back to 1 gwei on nodes without it.
+pub fn max_priority_fee_per_gas(url: str) -> uint.U256
     needs { http.Client }
     fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
 {
-    let addr_hex: str = to_hex_prefixed(address)
-    let params: str = "[\"${addr_hex}\",\"latest\"]"
-    let result: str = request(url, "eth_getBalance", params)?
-    parse_u256(result)?
+    try {
+        uint.U256.from_limbs(parse_u256(request(url, "eth_maxPriorityFeePerGas", "[]")?)?)
+    } catch {
+        RpcError { .. } => uint.U256.from_u64(1_000_000_000u64),
+        _ => ?,
+    }
 }
 
+pub fn get_balance(url: str, address: [u8; 20]) -> uint.U256
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let params: str = "[\"${to_hex_prefixed(address)}\",\"latest\"]"
+    uint.U256.from_limbs(parse_u256(request(url, "eth_getBalance", params)?)?)
+}
+
+/// Transaction count at the latest block: the next nonce to use.
 pub fn get_transaction_count(url: str, address: [u8; 20]) -> u64
     needs { http.Client }
     fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
 {
-    let addr_hex: str = to_hex_prefixed(address)
-    let params: str = "[\"${addr_hex}\",\"latest\"]"
-    let result: str = request(url, "eth_getTransactionCount", params)?
-    parse_u64(result)?
+    let params: str = "[\"${to_hex_prefixed(address)}\",\"latest\"]"
+    parse_u64(request(url, "eth_getTransactionCount", params)?)?
 }
 
-/// Execute a read-only contract call (eth_call) and return the raw ABI bytes.
+/// Pending transaction count, which includes transactions in the mempool.
+pub fn get_pending_transaction_count(url: str, address: [u8; 20]) -> u64
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let params: str = "[\"${to_hex_prefixed(address)}\",\"pending\"]"
+    parse_u64(request(url, "eth_getTransactionCount", params)?)?
+}
+
+/// Deployed bytecode at an address. Empty means the address is not a contract.
+pub fn get_code(url: str, address: [u8; 20]) -> Vec<u8>
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let params: str = "[\"${to_hex_prefixed(address)}\",\"latest\"]"
+    parse_bytes(request(url, "eth_getCode", params)?)?
+}
+
+/// A storage slot's 32 bytes.
+pub fn get_storage_at(url: str, address: [u8; 20], slot: [u8; 32]) -> [u8; 32]
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let params: str = "[\"${to_hex_prefixed(address)}\",\"${to_hex_prefixed(slot)}\",\"latest\"]"
+    let bytes: Vec<u8> = parse_bytes(request(url, "eth_getStorageAt", params)?)?
+    let out: [u8; 32] = [0u8; 32]
+    let offset: u64 = if bytes.len() >= 32u64 { bytes.len() - 32u64 } else { 0u64 }
+    for i in 0..32u64 {
+        if i + offset < bytes.len() {
+            out[i] = bytes[i + offset]
+        }
+    }
+    out
+}
+
+// ---- calls ----
+
+fn call_object(from: Option<[u8; 20]>, to: [u8; 20], value: uint.U256, data: [u8]) -> str {
+    let out: str = "{\"to\":\"${to_hex_prefixed(to)}\",\"data\":\"${to_hex_prefixed(data)}\""
+    match from {
+        .Some(sender) => out.push(",\"from\":\"${to_hex_prefixed(sender)}\""),
+        .None => {},
+    }
+    if !value.is_zero() {
+        out.push(",\"value\":\"${u256_to_hex(value.to_limbs())}\"")
+    }
+    out.push("}")
+    out
+}
+
+/// Execute a read-only contract call and return the raw ABI bytes.
 pub fn call(url: str, to: [u8; 20], data: [u8]) -> Vec<u8>
     needs { http.Client }
     fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
 {
-    let to_hex_s: str = to_hex_prefixed(to)
-    let data_hex: str = to_hex_prefixed(data)
-    let params: str = "[{\"to\":\"${to_hex_s}\",\"data\":\"${data_hex}\"},\"latest\"]"
-    let result: str = request(url, "eth_call", params)?
-    parse_bytes(result)?
+    let params: str = "[${call_object(.None, to, uint.U256.ZERO, data)},\"latest\"]"
+    parse_bytes(request(url, "eth_call", params)?)?
+}
+
+/// `eth_call` with a sender and a value, for calls that check `msg.sender`.
+pub fn call_from(url: str, from: Option<[u8; 20]>, to: [u8; 20], value: uint.U256, data: [u8]) -> Vec<u8>
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let params: str = "[${call_object(from, to, value, data)},\"latest\"]"
+    parse_bytes(request(url, "eth_call", params)?)?
+}
+
+/// Gas a transaction would use.
+pub fn estimate_gas(url: str, from: Option<[u8; 20]>, to: [u8; 20], value: uint.U256, data: [u8]) -> u64
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let params: str = "[${call_object(from, to, value, data)}]"
+    parse_u64(request(url, "eth_estimateGas", params)?)?
+}
+
+// ---- blocks, receipts and logs ----
+
+fn cursor_u64(cur: std.json.Cursor, key: str) -> u64 fails { std.json.Bad, InvalidHex } {
+    match cur.opt_str(key)? {
+        .Some(text) => parse_u64(text)?,
+        .None => 0u64,
+    }
+}
+
+fn cursor_u256(cur: std.json.Cursor, key: str) -> uint.U256 fails { std.json.Bad, InvalidHex } {
+    match cur.opt_str(key)? {
+        .Some(text) => uint.U256.from_limbs(parse_u256(text)?),
+        .None => uint.U256.ZERO,
+    }
+}
+
+fn cursor_hash(cur: std.json.Cursor, key: str) -> [u8; 32] fails { std.json.Bad, InvalidHex } {
+    let out: [u8; 32] = [0u8; 32]
+    match cur.opt_str(key)? {
+        .Some(text) => {
+            let bytes: Vec<u8> = parse_bytes(text)?
+            if bytes.len() == 32u64 {
+                for i in 0..32u64 {
+                    out[i] = bytes[i]
+                }
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+fn cursor_address(cur: std.json.Cursor, key: str) -> Option<[u8; 20]> fails { std.json.Bad, InvalidHex } {
+    match cur.opt_str(key)? {
+        .Some(text) => .Some(parse_address(text)?),
+        .None => .None,
+    }
+}
+
+fn parse_log(entry: std.json.Cursor) -> Log fails { std.json.Bad, InvalidHex, RpcError } {
+    let topics: Vec<[u8; 32]> = []
+    match entry.opt_field("topics")? {
+        .Some(found) => {
+            let list: std.json.Cursor = found
+            for _i in 0..u64.MAX {
+                match list.next_elem()? {
+                    .Some(item) => {
+                        let bytes: Vec<u8> = parse_bytes(item.as_str()?)?
+                        let topic: [u8; 32] = [0u8; 32]
+                        for i in 0..32u64 {
+                            if i < bytes.len() {
+                                topic[i] = bytes[i]
+                            }
+                        }
+                        topics.push(topic)
+                    },
+                    .None => break,
+                }
+            }
+        },
+        .None => {},
+    }
+    let address: [u8; 20] = match cursor_address(entry, "address")? {
+        .Some(addr) => addr,
+        .None => fail RpcError { message: "log without an address" },
+    }
+    Log {
+        address: address,
+        topics: topics,
+        data: parse_bytes(entry.str_or("data", "0x")?)?,
+        block_number: cursor_u64(entry, "blockNumber")?,
+        transaction_hash: cursor_hash(entry, "transactionHash")?,
+        log_index: cursor_u64(entry, "logIndex")?,
+    }
+}
+
+fn parse_receipt(result: std.json.Cursor) -> Receipt fails { std.json.Bad, InvalidHex, RpcError } {
+    let logs: Vec<Log> = []
+    match result.opt_field("logs")? {
+        .Some(found) => {
+            let list: std.json.Cursor = found
+            for _i in 0..u64.MAX {
+                match list.next_elem()? {
+                    .Some(entry) => logs.push(parse_log(entry)?),
+                    .None => break,
+                }
+            }
+        },
+        .None => {},
+    }
+    Receipt {
+        transaction_hash: cursor_hash(result, "transactionHash")?,
+        block_number: cursor_u64(result, "blockNumber")?,
+        status: cursor_u64(result, "status")?,
+        gas_used: cursor_u64(result, "gasUsed")?,
+        effective_gas_price: cursor_u256(result, "effectiveGasPrice")?,
+        contract_address: cursor_address(result, "contractAddress")?,
+        logs: logs,
+    }
+}
+
+/// A transaction's receipt, or `.None` while it is still pending.
+pub fn get_transaction_receipt(url: str, hash: [u8; 32]) -> Option<Receipt>
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let body: str = body_of("eth_getTransactionReceipt", "[\"${to_hex_prefixed(hash)}\"]")?
+    let text: str = post_json(url, body)?
+    let result: std.json.Cursor = result_cursor(std.bytes.of_str(text))?
+    match result.kind()? {
+        .Null => .None,
+        _ => .Some(parse_receipt(result)?),
+    }
+}
+
+/// Block header by tag ("latest", "earliest", "pending", or a hex number).
+pub fn get_block(url: str, tag: str) -> Block
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    if !valid_block_tag(tag) {
+        fail RpcError { message: "invalid block tag" }
+    }
+    let body: str = body_of("eth_getBlockByNumber", "[\"${tag}\",false]")?
+    let text: str = post_json(url, body)?
+    let result: std.json.Cursor = result_cursor(std.bytes.of_str(text))?
+    match result.kind()? {
+        .Null => fail RpcError { message: "no such block" },
+        _ => Block {
+            number: cursor_u64(result, "number")?,
+            timestamp: cursor_u64(result, "timestamp")?,
+            base_fee_per_gas: cursor_u256(result, "baseFeePerGas")?,
+            hash: cursor_hash(result, "hash")?,
+        },
+    }
+}
+
+/// Logs matching an address and an ordered topic prefix.
+pub fn get_logs(url: str, address: Option<[u8; 20]>, topics: [[u8; 32]], from_block: str, to_block: str) -> Vec<Log>
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    if !valid_block_tag(from_block) || !valid_block_tag(to_block) {
+        fail RpcError { message: "invalid block tag" }
+    }
+    let filter: str = "{\"fromBlock\":\"${from_block}\",\"toBlock\":\"${to_block}\""
+    match address {
+        .Some(addr) => filter.push(",\"address\":\"${to_hex_prefixed(addr)}\""),
+        .None => {},
+    }
+    if topics.len() > 0u64 {
+        filter.push(",\"topics\":[")
+        for i in 0..topics.len() {
+            if i > 0u64 {
+                filter.push(",")
+            }
+            filter.push("\"${to_hex_prefixed(topics[i])}\"")
+        }
+        filter.push("]")
+    }
+    filter.push("}")
+
+    let text: str = post_json(url, body_of("eth_getLogs", "[${filter}]")?)?
+    let result: std.json.Cursor = result_cursor(std.bytes.of_str(text))?
+    let out: Vec<Log> = []
+    for _i in 0..u64.MAX {
+        match result.next_elem()? {
+            .Some(entry) => out.push(parse_log(entry)?),
+            .None => break,
+        }
+    }
+    out
+}
+
+/// Current fees: `max_fee_per_gas` is `2 * base fee + priority fee`, the
+/// headroom `ethers.getFeeData` uses.
+pub fn fee_data(url: str) -> FeeData
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let latest: Block = get_block(url, "latest")?
+    let priority: uint.U256 = max_priority_fee_per_gas(url)?
+    let max_fee: uint.U256 = latest.base_fee_per_gas
+        .saturating_mul(uint.U256.from_u64(2u64))
+        .saturating_add(priority)
+    FeeData {
+        gas_price: gas_price(url)?,
+        max_fee_per_gas: max_fee,
+        max_priority_fee_per_gas: priority,
+    }
+}
+
+// ---- writes ----
+
+/// Broadcast a signed transaction and return its hash.
+pub fn send_raw_transaction(url: str, raw: [u8]) -> [u8; 32]
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, InvalidHex }
+{
+    let params: str = "[\"${to_hex_prefixed(raw)}\"]"
+    let text: str = request(url, "eth_sendRawTransaction", params)?
+    let bytes: Vec<u8> = parse_bytes(text)?
+    if bytes.len() != 32u64 {
+        fail RpcError { message: "node returned a malformed transaction hash" }
+    }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 {
+        out[i] = bytes[i]
+    }
+    out
 }

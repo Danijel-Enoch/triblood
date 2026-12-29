@@ -1,18 +1,25 @@
 namespace triblood.rpc
 
-test "parse_envelope accepts result with null error" {
-    let r: str = parse_envelope("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0x10\",\"error\":null}")?
-    assert r == "0x10"
+fn bytes_of(s: str) -> Vec<u8> {
+    std.bytes.of_str(s)
 }
 
-test "parse_envelope accepts result without error field" {
-    let r: str = parse_envelope("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0xabc\"}")?
-    assert r == "0xabc"
+test "result_cursor reads a string result" {
+    assert result_cursor(bytes_of("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0x10\",\"error\":null}"))?.as_str()? == "0x10"
+    assert result_cursor(bytes_of("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0xabc\"}"))?.as_str()? == "0xabc"
 }
 
-test "parse_envelope surfaces RPC error message" {
+test "result_cursor reads an object result" {
+    let body: Vec<u8> = bytes_of("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"number\":\"0x10\",\"baseFeePerGas\":\"0x3b9aca00\"}}")
+    let result: std.json.Cursor = result_cursor(body)?
+    assert cursor_u64(result, "number")? == 16u64
+    assert cursor_u256(result, "baseFeePerGas")? == uint.U256.from_u64(1_000_000_000u64)
+    assert cursor_u64(result, "missing")? == 0u64
+}
+
+test "result_cursor surfaces the RPC error message" {
     let failed: u64 = try {
-        let _ = parse_envelope("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}")?
+        let _ = result_cursor(bytes_of("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"))?
         0
     } catch {
         RpcError { message: msg } => {
@@ -24,17 +31,18 @@ test "parse_envelope surfaces RPC error message" {
     assert failed == 1
 }
 
-test "parse_envelope rejects missing result and empty error" {
+test "result_cursor rejects a missing result, an empty error and junk" {
     let m1: u64 = try {
-        let _ = parse_envelope("{\"jsonrpc\":\"2.0\",\"id\":1}")?
+        let _ = result_cursor(bytes_of("{\"jsonrpc\":\"2.0\",\"id\":1}"))?
         0
     } catch {
         RpcError { .. } => 1,
         _ => ?,
     }
     assert m1 == 1
+
     let m2: u64 = try {
-        let _ = parse_envelope("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"\"}}")?
+        let _ = result_cursor(bytes_of("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"\"}}"))?
         0
     } catch {
         RpcError { message: msg } => {
@@ -44,25 +52,15 @@ test "parse_envelope rejects missing result and empty error" {
         _ => ?,
     }
     assert m2 == 1
-}
 
-test "parse_envelope rejects null result and malformed json" {
-    let m1: u64 = try {
-        let _ = parse_envelope("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":null,\"error\":null}")?
-        0
-    } catch {
-        RpcError { .. } => 1,
-        _ => ?,
-    }
-    assert m1 == 1
-    let m2: u64 = try {
-        let _ = parse_envelope("not json")?
+    let m3: u64 = try {
+        let _ = result_cursor(bytes_of("not json"))?
         0
     } catch {
         std.json.Bad { .. } => 1,
         _ => ?,
     }
-    assert m2 == 1
+    assert m3 == 1
 }
 
 test "valid_method accepts known methods and rejects injection" {
@@ -71,4 +69,47 @@ test "valid_method accepts known methods and rejects injection" {
     assert !valid_method("")
     assert !valid_method("eth_call\"inject")
     assert !valid_method("eth call")
+}
+
+test "valid_block_tag accepts tags and hex numbers only" {
+    assert valid_block_tag("latest")
+    assert valid_block_tag("pending")
+    assert valid_block_tag("finalized")
+    assert valid_block_tag("0x1b4")
+    assert !valid_block_tag("0x")
+    assert !valid_block_tag("latest\",\"evil")
+    assert !valid_block_tag("123")
+}
+
+test "call_object renders the fields a node expects" {
+    let to: [u8; 20] = [0x35u8; 20]
+    assert call_object(.None, to, uint.U256.ZERO, [0xaau8])
+        == "{\"to\":\"0x3535353535353535353535353535353535353535\",\"data\":\"0xaa\"}"
+    assert call_object(.Some([0x11u8; 20]), to, uint.U256.from_u64(255u64), [])
+        == "{\"to\":\"0x3535353535353535353535353535353535353535\",\"data\":\"0x\",\"from\":\"0x1111111111111111111111111111111111111111\",\"value\":\"0xff\"}"
+}
+
+test "parse_log reads an eth_getLogs entry" {
+    let body: Vec<u8> = bytes_of("{\"result\":{\"address\":\"0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48\",\"topics\":[\"0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef\"],\"data\":\"0x0000000000000000000000000000000000000000000000000000000000000001\",\"blockNumber\":\"0x12\",\"transactionHash\":\"0x2222222222222222222222222222222222222222222222222222222222222222\",\"logIndex\":\"0x3\"}}")
+    let entry: Log = parse_log(result_cursor(body)?)?
+    assert entry.address == parse_address("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")?
+    assert entry.topics.len() == 1u64
+    assert to_hex_prefixed(entry.topics[0]) == "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+    assert entry.data.len() == 32u64
+    assert entry.block_number == 18u64
+    assert entry.log_index == 3u64
+}
+
+test "parse_receipt reads status, gas and logs" {
+    let body: Vec<u8> = bytes_of("{\"result\":{\"transactionHash\":\"0x1111111111111111111111111111111111111111111111111111111111111111\",\"blockNumber\":\"0x64\",\"status\":\"0x1\",\"gasUsed\":\"0x5208\",\"effectiveGasPrice\":\"0x3b9aca00\",\"contractAddress\":null,\"logs\":[]}}")
+    let receipt: Receipt = parse_receipt(result_cursor(body)?)?
+    assert receipt.block_number == 100u64
+    assert receipt.status == 1u64
+    assert receipt.gas_used == 21000u64
+    assert receipt.effective_gas_price == uint.U256.from_u64(1_000_000_000u64)
+    assert receipt.logs.len() == 0u64
+    match receipt.contract_address {
+        .Some(_addr) => assert false,
+        .None => {},
+    }
 }

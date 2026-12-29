@@ -1,55 +1,143 @@
+/// ERC-20 reads and writes.
 namespace triblood.contracts
 
-/// ERC-20 helpers that read live state over JSON-RPC.
+fn one_value(move values: Vec<triblood.abi.Value>) -> triblood.abi.Value fails { triblood.abi.Error } {
+    if values.len() != 1u64 {
+        fail triblood.abi.Error { reason: "expected one return value" }
+    }
+    values[0].clone()
+}
+
 pub fn symbol(url: str, token: [u8; 20]) -> str
     needs { http.Client }
-    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.rpc.AbiError, std.Malformed }
+    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.abi.Error }
 {
-    let data: [u8; 4] = triblood.rpc.selector("symbol()")
-    let result: Vec<u8> = triblood.rpc.call(url, token, data)?
-    triblood.rpc.decode_string(result)?
+    one_value(read(url, token, "symbol()", [], "(string)")?)?.as_str()?
 }
 
 pub fn name(url: str, token: [u8; 20]) -> str
     needs { http.Client }
-    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.rpc.AbiError, std.Malformed }
+    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.abi.Error }
 {
-    let data: [u8; 4] = triblood.rpc.selector("name()")
-    let result: Vec<u8> = triblood.rpc.call(url, token, data)?
-    triblood.rpc.decode_string(result)?
+    one_value(read(url, token, "name()", [], "(string)")?)?.as_str()?
 }
 
 pub fn decimals(url: str, token: [u8; 20]) -> u8
     needs { http.Client }
-    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.rpc.AbiError }
+    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.abi.Error, std.Overflow }
 {
-    let data: [u8; 4] = triblood.rpc.selector("decimals()")
-    let result: Vec<u8> = triblood.rpc.call(url, token, data)?
-    triblood.rpc.decode_u8(result, 0u64)?
+    one_value(read(url, token, "decimals()", [], "(uint8)")?)?.as_u64()?.to_u8()
 }
 
-pub fn total_supply(url: str, token: [u8; 20]) -> [u64; 4]
+pub fn total_supply(url: str, token: [u8; 20]) -> uint.U256
     needs { http.Client }
-    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.rpc.AbiError }
+    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.abi.Error }
 {
-    let data: [u8; 4] = triblood.rpc.selector("totalSupply()")
-    let result: Vec<u8> = triblood.rpc.call(url, token, data)?
-    triblood.rpc.decode_u256(result, 0u64)?
+    one_value(read(url, token, "totalSupply()", [], "(uint256)")?)?.as_uint()?
 }
 
-pub fn balance_of(url: str, token: [u8; 20], holder: [u8; 20]) -> [u64; 4]
+pub fn balance_of(url: str, token: [u8; 20], holder: [u8; 20]) -> uint.U256
     needs { http.Client }
-    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.rpc.AbiError }
+    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.abi.Error }
 {
-    let data: Vec<u8> = []
-    let sel: [u8; 4] = triblood.rpc.selector("balanceOf(address)")
-    for i in 0..4u64 {
-        data.push(sel[i])
+    let args: Vec<triblood.abi.Value> = [triblood.abi.Value.Address { value: holder }]
+    one_value(read(url, token, "balanceOf(address)", args, "(uint256)")?)?.as_uint()?
+}
+
+pub fn allowance(url: str, token: [u8; 20], owner: [u8; 20], spender: [u8; 20]) -> uint.U256
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.abi.Error }
+{
+    let args: Vec<triblood.abi.Value> = [
+        triblood.abi.Value.Address { value: owner },
+        triblood.abi.Value.Address { value: spender },
+    ]
+    one_value(read(url, token, "allowance(address,address)", args, "(uint256)")?)?.as_uint()?
+}
+
+/// A holder's balance formatted with the token's own decimals.
+pub fn balance_text(url: str, token: [u8; 20], holder: [u8; 20]) -> str
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.abi.Error, std.Overflow }
+{
+    triblood.utils.format_units(balance_of(url, token, holder)?, decimals(url, token)?)?
+}
+
+// ---- writes ----
+
+pub fn transfer(w: triblood.wallet.Wallet, url: str, token: [u8; 20], to: [u8; 20], amount: uint.U256) -> [u8; 32]
+    needs { http.Client }
+    fails {
+        http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad,
+        triblood.rpc.InvalidHex, triblood.abi.Error,
+        triblood.crypto.InvalidPrivateKey, triblood.crypto.NotInvertible,
     }
-    let word: [u8; 32] = triblood.rpc.encode_address(holder)
-    for i in 0..32u64 {
-        data.push(word[i])
+{
+    let args: Vec<triblood.abi.Value> = [
+        triblood.abi.Value.Address { value: to },
+        triblood.abi.Value.Uint { value: amount },
+    ]
+    write(w, url, token, "transfer(address,uint256)", args, uint.U256.ZERO)?
+}
+
+pub fn approve(w: triblood.wallet.Wallet, url: str, token: [u8; 20], spender: [u8; 20], amount: uint.U256) -> [u8; 32]
+    needs { http.Client }
+    fails {
+        http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad,
+        triblood.rpc.InvalidHex, triblood.abi.Error,
+        triblood.crypto.InvalidPrivateKey, triblood.crypto.NotInvertible,
     }
-    let result: Vec<u8> = triblood.rpc.call(url, token, data)?
-    triblood.rpc.decode_u256(result, 0u64)?
+{
+    let args: Vec<triblood.abi.Value> = [
+        triblood.abi.Value.Address { value: spender },
+        triblood.abi.Value.Uint { value: amount },
+    ]
+    write(w, url, token, "approve(address,uint256)", args, uint.U256.ZERO)?
+}
+
+pub fn transfer_from(w: triblood.wallet.Wallet, url: str, token: [u8; 20], from: [u8; 20], to: [u8; 20], amount: uint.U256) -> [u8; 32]
+    needs { http.Client }
+    fails {
+        http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad,
+        triblood.rpc.InvalidHex, triblood.abi.Error,
+        triblood.crypto.InvalidPrivateKey, triblood.crypto.NotInvertible,
+    }
+{
+    let args: Vec<triblood.abi.Value> = [
+        triblood.abi.Value.Address { value: from },
+        triblood.abi.Value.Address { value: to },
+        triblood.abi.Value.Uint { value: amount },
+    ]
+    write(w, url, token, "transferFrom(address,address,uint256)", args, uint.U256.ZERO)?
+}
+
+// ---- events ----
+
+/// Topic 0 of `Transfer(address,address,uint256)`.
+pub fn transfer_topic() -> [u8; 32] fails { triblood.abi.Error } {
+    triblood.abi.event_topic("Transfer(address,address,uint256)")?
+}
+
+/// Read a Transfer log's sender, recipient and amount.
+pub fn decode_transfer(entry: triblood.rpc.Log) -> ([u8; 20], [u8; 20], uint.U256) fails { triblood.abi.Error } {
+    if entry.topics.len() != 3u64 {
+        fail triblood.abi.Error { reason: "a Transfer log has three topics" }
+    }
+    let from: [u8; 20] = [0u8; 20]
+    let to: [u8; 20] = [0u8; 20]
+    for i in 0..20u64 {
+        from[i] = entry.topics[1][12u64 + i]
+        to[i] = entry.topics[2][12u64 + i]
+    }
+    let values: Vec<triblood.abi.Value> = triblood.abi.decode("(uint256)", entry.data)?
+    (from, to, one_value(values)?.as_uint()?)
+}
+
+/// Transfer logs for a token over a block range.
+pub fn transfer_logs(url: str, token: [u8; 20], from_block: str, to_block: str) -> Vec<triblood.rpc.Log>
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, triblood.rpc.RpcError, std.json.Bad, triblood.rpc.InvalidHex, triblood.abi.Error }
+{
+    let topics: Vec<[u8; 32]> = [transfer_topic()?]
+    triblood.rpc.get_logs(url, .Some(token), topics, from_block, to_block)?
 }

@@ -1,0 +1,363 @@
+/// ABI encoding and decoding for the Solidity types in `Type`, matching
+/// `ethers.AbiCoder`.
+namespace triblood.abi
+
+fn append(mut out: Vec<u8>, src: [u8]) {
+    for i in 0..src.len() {
+        out.push(src[i])
+    }
+}
+
+fn push_word(mut out: Vec<u8>, word: [u8; 32]) {
+    for i in 0..32u64 {
+        out.push(word[i])
+    }
+}
+
+fn length_word(n: u64) -> [u8; 32] {
+    uint.U256.from_u64(n).to_be_bytes()
+}
+
+// ---- shape of a value ----
+
+fn value_is_dynamic(v: Value) -> bool {
+    match v {
+        .Bytes { .. } => true,
+        .Str { .. } => true,
+        .Array { .. } => true,
+        .FixedArray { values: values } => {
+            for i in 0..values.len() {
+                if value_is_dynamic(values[i]) {
+                    return true
+                }
+            }
+            false
+        },
+        .Tuple { values: values } => {
+            for i in 0..values.len() {
+                if value_is_dynamic(values[i]) {
+                    return true
+                }
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+fn value_static_size(v: Value) -> u64 {
+    match v {
+        .FixedArray { values: values } => {
+            let total: u64 = 0u64
+            for i in 0..values.len() {
+                total = total + value_static_size(values[i])
+            }
+            total
+        },
+        .Tuple { values: values } => {
+            let total: u64 = 0u64
+            for i in 0..values.len() {
+                total = total + value_static_size(values[i])
+            }
+            total
+        },
+        _ => 32u64,
+    }
+}
+
+// ---- encoding ----
+
+fn encode_static(v: Value, mut out: Vec<u8>) fails { Error } {
+    match v {
+        .Uint { value: value } => push_word(mut out, value.to_be_bytes()),
+        .Int { bits: bits } => push_word(mut out, bits.to_be_bytes()),
+        .Address { value: value } => {
+            let word: [u8; 32] = [0u8; 32]
+            for i in 0..20u64 {
+                word[12u64 + i] = value[i]
+            }
+            push_word(mut out, word)
+        },
+        .Bool { value: value } => {
+            let word: [u8; 32] = [0u8; 32]
+            word[31] = if value { 1u8 } else { 0u8 }
+            push_word(mut out, word)
+        },
+        .FixedBytes { value: value } => {
+            if value.len() > 32u64 {
+                fail Error { reason: "bytesN holds at most 32 bytes" }
+            }
+            let word: [u8; 32] = [0u8; 32]
+            for i in 0..value.len() {
+                word[i] = value[i]
+            }
+            push_word(mut out, word)
+        },
+        .FixedArray { values: values } => encode_sequence(values, mut out)?,
+        .Tuple { values: values } => encode_sequence(values, mut out)?,
+        _ => fail Error { reason: "value is dynamic, not static" },
+    }
+}
+
+/// Head-and-tail encoding of a sequence of values.
+fn encode_sequence(values: [Value], mut out: Vec<u8>) fails { Error } {
+    let head_size: u64 = 0u64
+    for i in 0..values.len() {
+        head_size = head_size + if value_is_dynamic(values[i]) { 32u64 } else { value_static_size(values[i]) }
+    }
+    let head: Vec<u8> = []
+    let tail: Vec<u8> = []
+    for i in 0..values.len() {
+        if value_is_dynamic(values[i]) {
+            push_word(mut head, length_word(head_size + tail.len()))
+            encode_any(values[i], mut tail)?
+        } else {
+            encode_static(values[i], mut head)?
+        }
+    }
+    append(mut out, head)
+    append(mut out, tail)
+}
+
+/// Complete encoding of one value, used for the tail of a dynamic entry.
+fn encode_any(v: Value, mut out: Vec<u8>) fails { Error } {
+    match v {
+        .Bytes { value: value } => {
+            push_word(mut out, length_word(value.len()))
+            append(mut out, value)
+            let pad: u64 = (32u64 - value.len() % 32u64) % 32u64
+            for _i in 0..pad {
+                out.push(0u8)
+            }
+        },
+        .Str { value: value } => {
+            let bytes: Vec<u8> = std.bytes.of_str(value)
+            push_word(mut out, length_word(bytes.len()))
+            append(mut out, bytes)
+            let pad: u64 = (32u64 - bytes.len() % 32u64) % 32u64
+            for _i in 0..pad {
+                out.push(0u8)
+            }
+        },
+        .Array { values: values } => {
+            push_word(mut out, length_word(values.len()))
+            encode_sequence(values, mut out)?
+        },
+        .FixedArray { values: values } => encode_sequence(values, mut out)?,
+        .Tuple { values: values } => encode_sequence(values, mut out)?,
+        _ => encode_static(v, mut out)?,
+    }
+}
+
+/// ABI-encode a parameter list.
+pub fn encode(values: [Value]) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    encode_sequence(values, mut out)?
+    out
+}
+
+/// First 4 bytes of keccak-256 over the canonical signature.
+pub fn selector(signature: str) -> [u8; 4] fails { Error } {
+    let h: [u8; 32] = std.crypto.keccak256(canonical_signature(signature)?)
+    [h[0], h[1], h[2], h[3]]
+}
+
+/// keccak-256 over the canonical signature, which is an event's topic 0.
+pub fn event_topic(signature: str) -> [u8; 32] fails { Error } {
+    std.crypto.keccak256(canonical_signature(signature)?)
+}
+
+/// Selector followed by the encoded arguments: the `data` of a call.
+pub fn encode_call(signature: str, values: [Value]) -> Vec<u8> fails { Error } {
+    let (_name, types) = parse_signature(signature)?
+    if types.len() != values.len() {
+        fail Error { reason: "signature takes ${types.len()} arguments, got ${values.len()}" }
+    }
+    let out: Vec<u8> = []
+    let sel: [u8; 4] = selector(signature)?
+    for i in 0..4u64 {
+        out.push(sel[i])
+    }
+    encode_sequence(values, mut out)?
+    out
+}
+
+// ---- decoding ----
+
+fn type_is_dynamic(t: Type) -> bool {
+    match t {
+        .Bytes => true,
+        .Str => true,
+        .Array { .. } => true,
+        .FixedArray { item: item, .. } => type_is_dynamic(item[0]),
+        .Tuple { items: items } => {
+            for i in 0..items.len() {
+                if type_is_dynamic(items[i]) {
+                    return true
+                }
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+fn type_static_size(t: Type) -> u64 {
+    match t {
+        .FixedArray { item: item, size: size } => size * type_static_size(item[0]),
+        .Tuple { items: items } => {
+            let total: u64 = 0u64
+            for i in 0..items.len() {
+                total = total + type_static_size(items[i])
+            }
+            total
+        },
+        _ => 32u64,
+    }
+}
+
+fn read_word(data: [u8], at: u64) -> [u8; 32] fails { Error } {
+    if at > data.len() || data.len() - at < 32u64 {
+        fail Error { reason: "ABI data ends inside a word" }
+    }
+    let word: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 {
+        word[i] = data[at + i]
+    }
+    word
+}
+
+fn read_offset(data: [u8], at: u64) -> u64 fails { Error } {
+    let value: uint.U256 = uint.U256.from_be_bytes(read_word(data, at)?)
+    try {
+        value.to_u64_checked()?
+    } catch {
+        std.Overflow { .. } => fail Error { reason: "ABI offset or length out of range" },
+    }
+}
+
+/// Decode one value that sits inline at `at`, with its width.
+fn decode_static(t: Type, data: [u8], at: u64) -> (Value, u64) fails { Error } {
+    match t {
+        .Uint { .. } => (Value.Uint { value: uint.U256.from_be_bytes(read_word(data, at)?) }, 32u64),
+        .Int { .. } => (Value.Int { bits: uint.U256.from_be_bytes(read_word(data, at)?) }, 32u64),
+        .Address => {
+            let word: [u8; 32] = read_word(data, at)?
+            let addr: [u8; 20] = [0u8; 20]
+            for i in 0..20u64 {
+                addr[i] = word[12u64 + i]
+            }
+            (Value.Address { value: addr }, 32u64)
+        },
+        .Bool => {
+            let word: [u8; 32] = read_word(data, at)?
+            (Value.Bool { value: word[31] != 0u8 }, 32u64)
+        },
+        .FixedBytes { size: size } => {
+            let word: [u8; 32] = read_word(data, at)?
+            let out: Vec<u8> = []
+            for i in 0..size {
+                out.push(word[i])
+            }
+            (Value.FixedBytes { value: out }, 32u64)
+        },
+        .FixedArray { item: item, size: size } => {
+            (Value.FixedArray { values: decode_repeated(item[0], size, data, at)? }, type_static_size(t))
+        },
+        .Tuple { items: items } => {
+            (Value.Tuple { values: decode_tuple(items, data, at)? }, type_static_size(t))
+        },
+        _ => fail Error { reason: "type is dynamic, not static" },
+    }
+}
+
+/// Decode a value whose encoding starts at `at`.
+fn decode_any(t: Type, data: [u8], at: u64) -> Value fails { Error } {
+    match t {
+        .Bytes => {
+            let n: u64 = read_offset(data, at)?
+            if at + 32u64 + n > data.len() {
+                fail Error { reason: "ABI bytes run past the end" }
+            }
+            let out: Vec<u8> = []
+            for i in 0..n {
+                out.push(data[at + 32u64 + i])
+            }
+            Value.Bytes { value: out }
+        },
+        .Str => {
+            let n: u64 = read_offset(data, at)?
+            if at + 32u64 + n > data.len() {
+                fail Error { reason: "ABI string runs past the end" }
+            }
+            let out: Vec<u8> = []
+            for i in 0..n {
+                out.push(data[at + 32u64 + i])
+            }
+            let text: str = try {
+                std.text.from_utf8(out)?
+            } catch {
+                std.Malformed { .. } => fail Error { reason: "ABI string is not UTF-8" },
+            }
+            Value.Str { value: text }
+        },
+        .Array { item: item } => {
+            let n: u64 = read_offset(data, at)?
+            Value.Array { values: decode_repeated(item[0], n, data, at + 32u64)? }
+        },
+        .FixedArray { item: item, size: size } => {
+            Value.FixedArray { values: decode_repeated(item[0], size, data, at)? }
+        },
+        .Tuple { items: items } => Value.Tuple { values: decode_tuple(items, data, at)? },
+        _ => {
+            let (value, _size) = decode_static(t, data, at)?
+            value
+        },
+    }
+}
+
+/// Decode `count` values of the same type laid out from `base`.
+fn decode_repeated(item: Type, count: u64, data: [u8], base: u64) -> Vec<Value> fails { Error } {
+    let out: Vec<Value> = []
+    let dynamic: bool = type_is_dynamic(item)
+    let width: u64 = type_static_size(item)
+    for i in 0..count {
+        if dynamic {
+            let rel: u64 = read_offset(data, base + i * 32u64)?
+            out.push(decode_any(item, data, base + rel)?)
+        } else {
+            let (value, _size) = decode_static(item, data, base + i * width)?
+            out.push(value)
+        }
+    }
+    out
+}
+
+/// Decode a sequence of possibly different types laid out from `base`.
+fn decode_tuple(types: [Type], data: [u8], base: u64) -> Vec<Value> fails { Error } {
+    let out: Vec<Value> = []
+    let at: u64 = base
+    for i in 0..types.len() {
+        if type_is_dynamic(types[i]) {
+            let rel: u64 = read_offset(data, at)?
+            out.push(decode_any(types[i], data, base + rel)?)
+            at = at + 32u64
+        } else {
+            let (value, size) = decode_static(types[i], data, at)?
+            out.push(value)
+            at = at + size
+        }
+    }
+    out
+}
+
+/// Decode `data` as the parameter list `spec`, for example `"(uint256,string)"`.
+pub fn decode(spec: str, data: [u8]) -> Vec<Value> fails { Error } {
+    decode_tuple(parse_params(spec)?, data, 0u64)?
+}
+
+/// Decode the return data of a call to `signature`, using the types after
+/// `returns`, for example `"balanceOf(address) returns (uint256)"`.
+pub fn decode_types(types: [Type], data: [u8]) -> Vec<Value> fails { Error } {
+    decode_tuple(types, data, 0u64)?
+}

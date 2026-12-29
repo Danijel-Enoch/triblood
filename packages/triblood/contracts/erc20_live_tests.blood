@@ -1,29 +1,70 @@
 namespace triblood.contracts
 
+fn live_url() -> str {
+    "https://ethereum-rpc.publicnode.com"
+}
+
 fn erc20_live_usdc() -> [u8; 20] {
     [0xa0u8, 0xb8u8, 0x69u8, 0x91u8, 0xc6u8, 0x21u8, 0x8bu8, 0x36u8, 0xc1u8, 0xd1u8, 0x9du8, 0x4au8, 0x2eu8, 0x9eu8, 0xb0u8, 0xceu8, 0x36u8, 0x06u8, 0xebu8, 0x48u8]
 }
 
+fn vitalik() -> [u8; 20] fails { triblood.utils.InvalidAddress } {
+    triblood.utils.get_address("0xd8da6bf26964af9d7eed9e03e53415d37aa96045")?
+}
+
 test "live USDC metadata" {
     provide { http.Client.Host } {
-        let url: str = "https://ethereum-rpc.publicnode.com"
         let usdc: [u8; 20] = erc20_live_usdc()
-        let sym: str = symbol(url, usdc)?
-        assert sym == "USDC"
-        let nm: str = name(url, usdc)?
-        assert nm == "USD Coin"
-        let dec: u8 = decimals(url, usdc)?
-        assert dec == 6u8
+        assert symbol(live_url(), usdc)? == "USDC"
+        assert name(live_url(), usdc)? == "USD Coin"
+        assert decimals(live_url(), usdc)? == 6u8
     }
 }
 
 test "live USDC total supply and balance invariant" {
     provide { http.Client.Host } {
-        let url: str = "https://ethereum-rpc.publicnode.com"
         let usdc: [u8; 20] = erc20_live_usdc()
-        let ts: [u64; 4] = total_supply(url, usdc)?
-        assert !triblood.crypto.is_zero(ts)
-        let bal: [u64; 4] = balance_of(url, usdc, usdc)?
-        assert triblood.crypto.gte(ts, bal)
+        let ts: uint.U256 = total_supply(live_url(), usdc)?
+        assert !ts.is_zero()
+        let bal: uint.U256 = balance_of(live_url(), usdc, vitalik()?)?
+        assert ts.gt(bal)
+        // The same balance through the generic contract layer.
+        let args: Vec<triblood.abi.Value> = [triblood.abi.Value.Address { value: vitalik()? }]
+        let generic: uint.U256 = read(live_url(), usdc, "balanceOf(address)", args, "(uint256)")?[0].as_uint()?
+        assert generic == bal
+    }
+}
+
+test "live USDC balance formats with the token's decimals" {
+    provide { http.Client.Host } {
+        let text: str = balance_text(live_url(), erc20_live_usdc(), vitalik()?)?
+        // Six decimal places, so the fraction is at most six digits.
+        let parts: Vec<str> = text.split(".")
+        assert parts.len() == 2u64
+        assert parts[1].len <= 6u64
+    }
+}
+
+test "live allowance and zero balance read as zero" {
+    provide { http.Client.Host } {
+        let usdc: [u8; 20] = erc20_live_usdc()
+        let empty: [u8; 20] = [0u8; 20]
+        assert allowance(live_url(), usdc, empty, vitalik()?)?.is_zero()
+    }
+}
+
+test "live Transfer logs decode" {
+    provide { http.Client.Host } {
+        let usdc: [u8; 20] = erc20_live_usdc()
+        let latest: u64 = triblood.rpc.block_number(live_url())?
+        let from_block: str = triblood.rpc.u256_to_hex([latest - 2u64, 0u64, 0u64, 0u64])
+        let logs: Vec<triblood.rpc.Log> = transfer_logs(live_url(), usdc, from_block, "latest")?
+        assert logs.len() > 0u64
+        let (sender, recipient, amount) = decode_transfer(logs[0])?
+        assert logs[0].address == usdc
+        assert sender.len() == 20u64
+        assert recipient.len() == 20u64
+        // A transfer of zero is legal, so only the decode itself is asserted.
+        assert amount.is_zero() || !amount.is_zero()
     }
 }

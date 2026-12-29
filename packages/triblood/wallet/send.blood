@@ -1,0 +1,86 @@
+/// Connected wallet operations: fill in the chain's values, sign, broadcast and
+/// wait. The pure signing API in `wallet.blood` needs no capabilities; only
+/// this file talks to a node.
+namespace triblood.wallet
+
+/// Build a type-2 transaction for `to`, filling nonce, chain id, fees and gas
+/// from the node. Gas gets 20% headroom over the estimate.
+pub fn Wallet.prepare(w: Wallet, url: str, to: [u8; 20], value: uint.U256, move data: Vec<u8>) -> triblood.tx.Transaction
+    needs { http.Client }
+    fails {
+        http.ClientError,
+        http.InvalidHeader,
+        triblood.rpc.RpcError,
+        std.json.Bad,
+        triblood.rpc.InvalidHex,
+    }
+{
+    let chain: u64 = triblood.rpc.chain_id(url)?
+    let nonce: u64 = triblood.rpc.get_pending_transaction_count(url, w.addr)?
+    let fees: triblood.rpc.FeeData = triblood.rpc.fee_data(url)?
+    let estimate: u64 = triblood.rpc.estimate_gas(url, .Some(w.addr), to, value, data)?
+    triblood.tx.eip1559_tx(
+        chain,
+        nonce,
+        .Some(to),
+        value,
+        move data,
+        estimate + estimate / 5u64,
+        fees.max_fee_per_gas,
+        fees.max_priority_fee_per_gas,
+    )
+}
+
+/// Prepare, sign and broadcast a transaction, returning its hash.
+pub fn Wallet.send(w: Wallet, url: str, to: [u8; 20], value: uint.U256, move data: Vec<u8>) -> [u8; 32]
+    needs { http.Client }
+    fails {
+        http.ClientError,
+        http.InvalidHeader,
+        triblood.rpc.RpcError,
+        std.json.Bad,
+        triblood.rpc.InvalidHex,
+        triblood.crypto.InvalidPrivateKey,
+        triblood.crypto.NotInvertible,
+    }
+{
+    let tx: triblood.tx.Transaction = w.prepare(url, to, value, move data)?
+    let raw: Vec<u8> = w.sign_transaction(tx)?
+    triblood.rpc.send_raw_transaction(url, raw)?
+}
+
+/// Send ether to an address.
+pub fn Wallet.send_ether(w: Wallet, url: str, to: [u8; 20], amount: uint.U256) -> [u8; 32]
+    needs { http.Client }
+    fails {
+        http.ClientError,
+        http.InvalidHeader,
+        triblood.rpc.RpcError,
+        std.json.Bad,
+        triblood.rpc.InvalidHex,
+        triblood.crypto.InvalidPrivateKey,
+        triblood.crypto.NotInvertible,
+    }
+{
+    w.send(url, to, amount, [])?
+}
+
+/// Poll for a receipt, sleeping `interval_ms` between attempts.
+pub fn wait_for_receipt(url: str, hash: [u8; 32], attempts: u64, interval_ms: u64) -> triblood.rpc.Receipt
+    needs { http.Client, std.sys.Clock }
+    fails {
+        http.ClientError,
+        http.InvalidHeader,
+        triblood.rpc.RpcError,
+        std.json.Bad,
+        triblood.rpc.InvalidHex,
+    }
+{
+    for _i in 0..attempts {
+        match triblood.rpc.get_transaction_receipt(url, hash)? {
+            .Some(receipt) => return receipt,
+            .None => std.sys.Clock.sleep(std.time.millis(interval_ms.to_i64())),
+        }
+    }
+    fail triblood.rpc.RpcError { message: "transaction was not mined in time" }
+}

@@ -1,0 +1,132 @@
+namespace triblood.crypto
+
+// Public key recovery from an ECDSA signature (the `ecrecover` precompile), and
+// the EIP-191 personal-sign message hash.
+
+pub struct BadSignature {
+    reason: str,
+}
+
+/// (P + 1) / 4, the square-root exponent for P = 3 mod 4.
+fn sqrt_exponent() -> [u64; 4] {
+    [0xffffffffbfffff0cu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64, 0x3fffffffffffffffu64]
+}
+
+/// A square root of `a` modulo P, or a value whose square is not `a` when none exists.
+fn sqrt_mod_p(a: [u64; 4]) -> [u64; 4] {
+    pow_mod(a, sqrt_exponent())
+}
+
+/// Recover the signer's public key (x, y) from a 32-byte digest and signature.
+pub fn recover_public_key(digest: [u8; 32], sig: Signature) -> ([u8; 32], [u8; 32])
+    fails { BadSignature }
+{
+    if sig.v < 27u8 || sig.v > 28u8 {
+        fail BadSignature { reason: "recovery id must be 27 or 28" }
+    }
+    let n: [u64; 4] = group_order()
+    if is_zero_n(sig.r) || is_zero_n(sig.s) || !lt(sig.r, n) || !lt(sig.s, n) {
+        fail BadSignature { reason: "r and s must be in [1, n)" }
+    }
+
+    // y^2 = x^3 + 7 with x = r.
+    let x: [u64; 4] = sig.r
+    let alpha: [u64; 4] = add_mod(mul_mod(mul_mod(x, x), x), add_small(zero(), 7u64))
+    let beta: [u64; 4] = sqrt_mod_p(alpha)
+    if !eq(mul_mod(beta, beta), alpha) {
+        fail BadSignature { reason: "r is not an x coordinate on the curve" }
+    }
+    let want_odd: bool = (sig.v - 27u8) == 1u8
+    let beta_odd: bool = (beta[0] & 1u64) == 1u64
+    let y: [u64; 4] = if beta_odd == want_odd { beta } else { sub_mod(prime_p(), beta) }
+
+    let point_r: JPoint = point_from_affine(x, y)
+    let e: [u64; 4] = reduce_n(scalar_from_bytes(digest))
+    let r_inv: [u64; 4] = try {
+        inv_mod_n(sig.r)?
+    } catch {
+        NotInvertible { .. } => fail BadSignature { reason: "r is not invertible" },
+    }
+    // Q = r^-1 * (s * R - e * G)
+    let s_r: JPoint = scalar_mul(sig.s, point_r)
+    let neg_e_g: JPoint = scalar_mul(sub_mod_n(n, e), generator())
+    let q: JPoint = scalar_mul(r_inv, point_add_public(s_r, neg_e_g))
+    let (qx, qy, valid) = to_affine(q)
+    if !valid {
+        fail BadSignature { reason: "recovered point is at infinity" }
+    }
+    (to_bytes_be(qx), to_bytes_be(qy))
+}
+
+/// Recover the signer's address from a digest and signature.
+pub fn recover_address(digest: [u8; 32], sig: Signature) -> [u8; 20] fails { BadSignature } {
+    let (x, y) = recover_public_key(digest, sig)?
+    address_from_public_key(x, y)
+}
+
+/// A signature as the 65 bytes `r || s || v` that wallets and JSON-RPC use.
+pub fn signature_to_bytes(sig: Signature) -> [u8; 65] {
+    let out: [u8; 65] = [0u8; 65]
+    let r: [u8; 32] = to_bytes_be(sig.r)
+    let s: [u8; 32] = to_bytes_be(sig.s)
+    for i in 0..32u64 {
+        out[i] = r[i]
+        out[32u64 + i] = s[i]
+    }
+    out[64] = sig.v
+    out
+}
+
+/// Read a 65-byte `r || s || v` signature. Accepts `v` as 0/1 or 27/28.
+pub fn signature_from_bytes(bytes: [u8]) -> Signature fails { BadSignature } {
+    if bytes.len() != 65u64 {
+        fail BadSignature { reason: "a signature is 65 bytes" }
+    }
+    let r: [u8; 32] = [0u8; 32]
+    let s: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 {
+        r[i] = bytes[i]
+        s[i] = bytes[32u64 + i]
+    }
+    let v: u8 = bytes[64]
+    let normalized: u8 = if v == 0u8 || v == 1u8 { v + 27u8 } else { v }
+    if normalized != 27u8 && normalized != 28u8 {
+        fail BadSignature { reason: "recovery id must be 0, 1, 27 or 28" }
+    }
+    Signature { r: from_bytes_be(r), s: from_bytes_be(s), v: normalized }
+}
+
+/// EIP-191 personal-sign digest: keccak256("\x19Ethereum Signed Message:\n" + len + message).
+pub fn hash_message(message: [u8]) -> [u8; 32] {
+    let prefixed: Vec<u8> = []
+    let header: str = "\u{19}Ethereum Signed Message:\n${message.len()}"
+    for i in 0..header.len {
+        prefixed.push(header.byte(i))
+    }
+    for i in 0..message.len() {
+        prefixed.push(message[i])
+    }
+    std.crypto.keccak256(prefixed)
+}
+
+/// Sign a message the way `personal_sign` and `ethers.signMessage` do.
+pub fn sign_message_eip191(message: [u8], priv_key: [u8; 32]) -> Signature
+    fails { InvalidPrivateKey, NotInvertible }
+{
+    sign_digest(hash_message(message), priv_key)?
+}
+
+/// Recover the address that produced an EIP-191 message signature.
+pub fn recover_message_address(message: [u8], sig: Signature) -> [u8; 20] fails { BadSignature } {
+    recover_address(hash_message(message), sig)?
+}
+
+/// True when `signature` (65 bytes) is a valid EIP-191 signature over `message`
+/// by `address`. Fails closed to `false`.
+pub fn verify_message(message: [u8], signature: [u8], address: [u8; 20]) -> bool {
+    try {
+        recover_message_address(message, signature_from_bytes(signature)?)? == address
+    } catch {
+        BadSignature { .. } => false,
+    }
+}

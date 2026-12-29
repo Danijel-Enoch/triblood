@@ -1,0 +1,127 @@
+namespace triblood.abi
+
+// The canonical Ether Mail example, with expected values from
+// ethers v6 `TypedDataEncoder`.
+
+fn mail_types() -> Vec<StructDef> {
+    [
+        StructDef {
+            name: "Mail",
+            fields: [
+                Field { name: "from", kind: "Person" },
+                Field { name: "to", kind: "Person" },
+                Field { name: "contents", kind: "string" },
+            ],
+        },
+        StructDef {
+            name: "Person",
+            fields: [
+                Field { name: "name", kind: "string" },
+                Field { name: "wallet", kind: "address" },
+            ],
+        },
+    ]
+}
+
+fn person(name: str, address: str) -> Value fails { triblood.utils.InvalidAddress } {
+    Value.Tuple {
+        values: [
+            Value.Str { value: name.clone() },
+            Value.Address { value: triblood.utils.get_address(address)? },
+        ],
+    }
+}
+
+fn mail_values() -> Vec<Value> fails { triblood.utils.InvalidAddress } {
+    [
+        person("Cow", "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826")?,
+        person("Bob", "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB")?,
+        Value.Str { value: "Hello, Bob!" },
+    ]
+}
+
+test "encode_type and type_hash match ethers" {
+    assert encode_type(mail_types(), "Mail")?
+        == "Mail(Person from,Person to,string contents)Person(string name,address wallet)"
+    assert triblood.rpc.to_hex_prefixed(type_hash(mail_types(), "Mail")?)
+        == "0xa0cedeb2dc280ba39b857546d74f5549c3a1d7bdc2dd96bf881f76108e23dac2"
+}
+
+test "hash_struct matches ethers" {
+    assert triblood.rpc.to_hex_prefixed(hash_struct(mail_types(), "Mail", mail_values()?)?)
+        == "0xc52c0ee5d84264471806290a3f2c4cecfc5490626bf912d01f240d7a274b371e"
+
+    let from: Vec<Value> = person("Cow", "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826")?.as_values()?
+    assert triblood.rpc.to_hex_prefixed(hash_struct(mail_types(), "Person", from)?)
+        == "0xfc71e5fa27ff56c350aa531bc129ebdf613b772b6604664f5d8dbe21b85eb0c8"
+}
+
+test "domain separator and digest match ethers" {
+    let verifying: [u8; 20] = triblood.utils.get_address("0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC")?
+    assert triblood.rpc.to_hex_prefixed(domain_separator("Ether Mail", "1", 1u64, verifying)?)
+        == "0xf2cee375fa42b42143804025fc449deafd50cc031ca257e0b194a650a912090f"
+
+    let digest: [u8; 32] = typed_data_digest(
+        "Ether Mail", "1", 1u64, verifying,
+        mail_types(), "Mail", mail_values()?,
+    )?
+    assert triblood.rpc.to_hex_prefixed(digest)
+        == "0xbe609aee343fb3c4b28e1df9e632fca64fcfaede20f02e86244efddf30957bd2"
+}
+
+test "signing typed data matches ethers signTypedData" {
+    let key: [u8; 32] = [0u8; 32]
+    key[31] = 1u8
+    let verifying: [u8; 20] = triblood.utils.get_address("0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC")?
+    let digest: [u8; 32] = typed_data_digest(
+        "Ether Mail", "1", 1u64, verifying,
+        mail_types(), "Mail", mail_values()?,
+    )?
+    let sig: triblood.crypto.Signature = triblood.crypto.sign_digest(digest, key)?
+    assert triblood.rpc.to_hex_prefixed(triblood.crypto.signature_to_bytes(sig))
+        == "0x25ee9afa55806b99c9709a93ab967e487ad3a7cfdc421612e68cef7a737355246000f332e3f5e9ca5942275745c8b04523e17b57ef576e8362c74458fc62a6231c"
+    assert triblood.crypto.recover_address(digest, sig)? == triblood.crypto.address_from_private(key)?
+}
+
+test "an ERC-2612 permit digest matches ethers" {
+    let types: Vec<StructDef> = [
+        StructDef {
+            name: "Permit",
+            fields: [
+                Field { name: "owner", kind: "address" },
+                Field { name: "spender", kind: "address" },
+                Field { name: "value", kind: "uint256" },
+                Field { name: "nonce", kind: "uint256" },
+                Field { name: "deadline", kind: "uint256" },
+            ],
+        },
+    ]
+    let values: Vec<Value> = [
+        Value.Address { value: triblood.utils.get_address("0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045")? },
+        Value.Address { value: triblood.utils.get_address("0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf")? },
+        uint_of(1000000u64),
+        uint_of(0u64),
+        uint_of(1800000000u64),
+    ]
+    let usdc: [u8; 20] = triblood.utils.get_address("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48")?
+    assert triblood.rpc.to_hex_prefixed(typed_data_digest("USD Coin", "2", 1u64, usdc, types, "Permit", values)?)
+        == "0x2d5df3c7f250c16966fb8f2a4608b14a4de355bf18f1a05f6e52b71724efe779"
+}
+
+test "unknown types and field count mismatches are rejected" {
+    let missing: u64 = try {
+        let _ = type_hash(mail_types(), "Ghost")?
+        0
+    } catch {
+        Error { .. } => 1,
+    }
+    assert missing == 1
+
+    let wrong_count: u64 = try {
+        let _ = hash_struct(mail_types(), "Person", [Value.Str { value: "Cow" }])?
+        0
+    } catch {
+        Error { .. } => 1,
+    }
+    assert wrong_count == 1
+}
