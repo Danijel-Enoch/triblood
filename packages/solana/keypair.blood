@@ -1,0 +1,61 @@
+/// Ed25519 keys and signatures in Solana's Base58 encodings, over the swappable
+/// `crypto.Crypto` service. Callers pick a backend, for example
+/// `provide { crypto.Unaudited } { ... }`.
+namespace triblood.solana
+
+/// Base58 address (the Ed25519 public key) for a 32-byte secret seed.
+pub fn address_from_seed(seed: [u8; 32]) -> str needs { crypto.Crypto } fails { crypto.Error } {
+    let sk: crypto.ed25519.SecretKey = crypto.ed25519.SecretKey.new(seed)
+    defer sk.wipe()
+    let pk: crypto.ed25519.PublicKey = sk.public_key()?
+    base58.encode(pk.to_bytes())
+}
+
+/// Base58 address for a 64-byte Solana keypair (`seed || public key`), checking
+/// that the stored public key is the one the seed derives.
+pub fn address_from_keypair(keypair: [u8; 64]) -> str
+    needs { crypto.Crypto }
+    fails { crypto.Error }
+{
+    let seed: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 {
+        seed[i] = keypair[i]
+    }
+    let sk: crypto.ed25519.SecretKey = crypto.ed25519.SecretKey.new(seed)
+    defer sk.wipe()
+    let pk: crypto.ed25519.PublicKey = sk.public_key()?
+    let derived: [u8; 32] = pk.to_bytes()
+    for i in 0..32u64 {
+        if derived[i] != keypair[32u64 + i] {
+            fail crypto.Error.InvalidKeyLength
+        }
+    }
+    base58.encode(derived)
+}
+
+/// Sign `message` with a 32-byte seed, returning the Base58 signature Solana uses
+/// as a transaction id.
+pub fn sign_message(seed: [u8; 32], message: [u8]) -> str
+    needs { crypto.Crypto }
+    fails { crypto.Error }
+{
+    let sk: crypto.ed25519.SecretKey = crypto.ed25519.SecretKey.new(seed)
+    defer sk.wipe()
+    let sig: crypto.ed25519.Signature = sk.sign(message)?
+    base58.encode(sig.to_bytes())
+}
+
+/// Verify a Base58 signature over `message` under a Base58 address. Fails closed
+/// to `false` on a malformed address or signature.
+pub fn verify_message(address: str, message: [u8], signature: str) -> bool
+    needs { crypto.Crypto }
+{
+    try {
+        let pk: crypto.ed25519.PublicKey = crypto.ed25519.PublicKey.new(base58.decode_32(address)?)
+        let sig: crypto.ed25519.Signature = crypto.ed25519.Signature.new(base58.decode_64(signature)?)
+        pk.verify(message, sig)
+    } catch {
+        base58.Error.BadChar { .. } => false,
+        base58.Error.BadLength { .. } => false,
+    }
+}

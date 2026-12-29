@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="triblood">
+  <title>triblood</title>
+  <rect width="1024" height="1024" rx="224" fill="#0e0e0e"/>
+  <g transform="translate(512 512) scale(0.74)" fill="#dc1f3a">
+    <g transform="rotate(0) translate(-512 -297)"><path d="M 494.75 307.37 A 20.0 20.0 0 0 1 529.25 307.37 L 648.24 509.99 A 158.0 158.0 0 1 1 375.76 509.99 Z"/></g>
+    <g transform="rotate(120) translate(-512 -297)"><path d="M 494.75 307.37 A 20.0 20.0 0 0 1 529.25 307.37 L 648.24 509.99 A 158.0 158.0 0 1 1 375.76 509.99 Z"/></g>
+    <g transform="rotate(240) translate(-512 -297)"><path d="M 494.75 307.37 A 20.0 20.0 0 0 1 529.25 307.37 L 648.24 509.99 A 158.0 158.0 0 1 1 375.76 509.99 Z"/></g>
+  </g>
+</svg>

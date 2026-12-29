@@ -1,0 +1,190 @@
+/// Solana JSON-RPC 2.0 reads over the native `http` package.
+namespace triblood.solana
+
+pub struct RpcError {
+    message: str,
+}
+
+/// A recent blockhash and the last block height at which it is still usable.
+pub struct Blockhash {
+    blockhash: str,
+    last_valid_block_height: u64,
+}
+
+/// Account metadata. `data` holds the account's base64 payload as returned by the
+/// node, undecoded.
+pub struct AccountInfo {
+    lamports: u64,
+    owner: str,
+    executable: bool,
+    rent_epoch: u64,
+    data: str,
+}
+
+fn valid_method(m: str) -> bool {
+    if m.len == 0u64 {
+        return false
+    }
+    for i in 0..m.len {
+        let c: u8 = m.byte(i)
+        let letter: bool = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+        let digit: bool = c >= 48u8 && c <= 57u8
+        let punct: bool = c == 95u8 || c == 46u8 || c == 45u8
+        if !letter && !digit && !punct {
+            return false
+        }
+    }
+    true
+}
+
+/// Accepts only a 32-byte Base58 public key, so a caller-supplied address can
+/// never break out of the JSON string it is placed in.
+fn check_address(address: str) fails { RpcError } {
+    let decoded: u64 = try {
+        let _ = base58.decode_32(address)?
+        1
+    } catch {
+        base58.Error.BadChar { .. } => 0,
+        base58.Error.BadLength { .. } => 0,
+    }
+    if decoded == 0 {
+        fail RpcError { message: "invalid Solana address" }
+    }
+}
+
+fn post_json(url: str, body: str) -> str
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError }
+{
+    let req = http.ClientRequest.post(url)
+        .with_header("Content-Type", "application/json")?
+        .with_text_body(body)
+    let resp = http.Client.execute(req)?
+    if resp.status != 200u16 {
+        fail RpcError { message: "HTTP status ${resp.status}" }
+    }
+    resp.text()?
+}
+
+/// Perform a JSON-RPC request and return a cursor positioned at `result`.
+/// `params_json` must be a valid JSON array supplied by the caller.
+fn call_cursor(json: [u8]) -> std.json.Cursor from { json } fails { RpcError, std.json.Bad } {
+    let cur: std.json.Cursor = std.json.Cursor.new(json)
+    match cur.opt_field("error")? {
+        .Some(err) => {
+            let msg: str = err.str_or("message", "")?
+            if msg == "" {
+                let code: i64 = err.i64_or("code", 0i64)?
+                fail RpcError { message: "RPC error code ${code}" }
+            }
+            fail RpcError { message: msg }
+        },
+        .None => {},
+    }
+    match cur.opt_field("result")? {
+        .Some(result) => result,
+        .None => fail RpcError { message: "missing result" },
+    }
+}
+
+/// Perform a JSON-RPC request and return the raw JSON text of `result`.
+pub fn request(url: str, method: str, params_json: str) -> str
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, std.Malformed }
+{
+    if !valid_method(method) {
+        fail RpcError { message: "invalid RPC method name" }
+    }
+    let body: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"${method}\",\"params\":${params_json}}"
+    let text: str = post_json(url, body)?
+    let result: std.json.Cursor = call_cursor(std.bytes.of_str(text))?
+    std.text.from_utf8_slice(result.raw()?)?
+}
+
+/// Current slot.
+pub fn get_slot(url: str) -> u64
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad }
+{
+    let text: str = post_json(url, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getSlot\",\"params\":[]}")?
+    call_cursor(std.bytes.of_str(text))?.as_u64()?
+}
+
+/// Current block height.
+pub fn get_block_height(url: str) -> u64
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad }
+{
+    let text: str = post_json(url, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getBlockHeight\",\"params\":[]}")?
+    call_cursor(std.bytes.of_str(text))?.as_u64()?
+}
+
+/// Lamport balance of a Base58 address.
+pub fn get_balance(url: str, address: str) -> u64
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad }
+{
+    check_address(address)?
+    let body: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getBalance\",\"params\":[\"${address}\"]}"
+    let text: str = post_json(url, body)?
+    call_cursor(std.bytes.of_str(text))?.field("value")?.as_u64()?
+}
+
+/// Minimum lamports for an account of `size` bytes to be rent exempt.
+pub fn get_minimum_balance_for_rent_exemption(url: str, size: u64) -> u64
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad }
+{
+    let body: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getMinimumBalanceForRentExemption\",\"params\":[${size}]}"
+    let text: str = post_json(url, body)?
+    call_cursor(std.bytes.of_str(text))?.as_u64()?
+}
+
+/// Latest blockhash at the default (finalized) commitment.
+pub fn get_latest_blockhash(url: str) -> Blockhash
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad }
+{
+    let text: str = post_json(url, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getLatestBlockhash\",\"params\":[]}")?
+    let value: std.json.Cursor = call_cursor(std.bytes.of_str(text))?.field("value")?
+    Blockhash {
+        blockhash: value.field("blockhash")?.as_str()?,
+        last_valid_block_height: value.field("lastValidBlockHeight")?.as_u64()?,
+    }
+}
+
+/// Account metadata, or `.None` when the account does not exist.
+pub fn get_account_info(url: str, address: str) -> Option<AccountInfo>
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad }
+{
+    check_address(address)?
+    let body: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getAccountInfo\",\"params\":[\"${address}\",{\"encoding\":\"base64\"}]}"
+    let text: str = post_json(url, body)?
+    let result: std.json.Cursor = call_cursor(std.bytes.of_str(text))?
+    match result.opt_field("value")? {
+        .Some(value) => {
+            let data: str = match value.opt_field("data")? {
+                .Some(arr) => arr.index(0u64)?.as_str()?,
+                .None => "",
+            }
+            .Some(AccountInfo {
+                lamports: value.field("lamports")?.as_u64()?,
+                owner: value.field("owner")?.as_str()?,
+                executable: value.field("executable")?.as_bool()?,
+                rent_epoch: value.u64_or("rentEpoch", 0u64)?,
+                data: data,
+            })
+        },
+        .None => .None,
+    }
+}
+
+/// Node version string ("solana-core").
+pub fn get_version(url: str) -> str
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad }
+{
+    let text: str = post_json(url, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getVersion\",\"params\":[]}")?
+    call_cursor(std.bytes.of_str(text))?.field("solana-core")?.as_str()?
+}

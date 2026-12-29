@@ -1,0 +1,71 @@
+namespace triblood.solana
+
+/// RFC 8032 section 7.1 test vector 1.
+fn vector_seed() -> [u8; 32] {
+    [
+        0x9du8, 0x61u8, 0xb1u8, 0x9du8, 0xefu8, 0xfdu8, 0x5au8, 0x60u8,
+        0xbau8, 0x84u8, 0x4au8, 0xf4u8, 0x92u8, 0xecu8, 0x2cu8, 0xc4u8,
+        0x44u8, 0x49u8, 0xc5u8, 0x69u8, 0x7bu8, 0x32u8, 0x69u8, 0x19u8,
+        0x70u8, 0x3bu8, 0xacu8, 0x03u8, 0x1cu8, 0xaeu8, 0x7fu8, 0x60u8,
+    ]
+}
+
+fn vector_address() -> str {
+    "FVen3X669xLzsi6N2V91DoiyzHzg1uAgqiT8jZ9nS96Z"
+}
+
+fn vector_signature() -> str {
+    "5awYiUvGiDFA33EJjj4TXJG44a5afJc8QjWRpGgQiu6b23jCr7yndW2fmp9ujwqJVe32J456wV3VF78Asb1obnTc"
+}
+
+test "address_from_seed matches the RFC 8032 public key" {
+    provide { crypto.Unaudited } {
+        assert address_from_seed(vector_seed())? == vector_address()
+    }
+}
+
+test "sign_message matches the RFC 8032 signature and verifies" {
+    provide { crypto.Unaudited } {
+        let empty: Vec<u8> = []
+        let sig: str = sign_message(vector_seed(), empty)?
+        assert sig == vector_signature()
+        assert verify_message(vector_address(), empty, sig)
+    }
+}
+
+test "verify_message fails closed on a tampered message or bad input" {
+    provide { crypto.Unaudited } {
+        let message: Vec<u8> = std.bytes.of_str("transfer 1 SOL")
+        let sig: str = sign_message(vector_seed(), message)?
+        assert verify_message(vector_address(), message, sig)
+
+        let tampered: Vec<u8> = std.bytes.of_str("transfer 2 SOL")
+        assert !verify_message(vector_address(), tampered, sig)
+        assert !verify_message("11111111111111111111111111111111", message, sig)
+        assert !verify_message(vector_address(), message, "not base58 0OIl")
+        assert !verify_message("2g", message, sig)
+    }
+}
+
+test "address_from_keypair checks the stored public key" {
+    provide { crypto.Unaudited } {
+        let seed: [u8; 32] = vector_seed()
+        let pubkey: [u8; 32] = base58.decode_32(vector_address())?
+        let keypair: [u8; 64] = [0u8; 64]
+        for i in 0..32u64 {
+            keypair[i] = seed[i]
+            keypair[32u64 + i] = pubkey[i]
+        }
+        assert address_from_keypair(keypair)? == vector_address()
+
+        keypair[63] = keypair[63] ^ 0x01u8
+        let failed: u64 = try {
+            let _ = address_from_keypair(keypair)?
+            0
+        } catch {
+            crypto.Error.InvalidKeyLength => 1,
+            _ => ?,
+        }
+        assert failed == 1
+    }
+}

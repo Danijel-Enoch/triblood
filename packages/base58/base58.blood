@@ -1,0 +1,142 @@
+/// Bitcoin-alphabet Base58 encoding and decoding, as used by Solana addresses,
+/// signatures and blockhashes. Pure Blood: no capabilities, no dependencies.
+namespace base58
+
+pub enum Error {
+    /// Byte `at` is not in the Base58 alphabet.
+    BadChar { at: u64 },
+    /// Decoded length differs from the one the caller required.
+    BadLength { len: u64 },
+}
+
+/// Base58 digits 0..57 in alphabet order.
+const LETTERS: str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+/// Digit value of each byte, 255 for bytes outside the alphabet.
+const VALUE: [u8; 256] = values()
+
+fn values() -> [u8; 256] {
+    let t: [u8; 256] = [255u8; 256]
+    for i in 0..58u64 {
+        t[LETTERS.byte(i).to_u64()] = i.to_u8()
+    }
+    t
+}
+
+fn digit_value(c: u8, at: u64) -> u64 fails { Error } {
+    let v: u8 = VALUE[c.to_u64()]
+    if v == 255u8 {
+        fail Error.BadChar { at: at }
+    }
+    v.to_u64()
+}
+
+/// Encode bytes as Base58. Leading zero bytes become leading '1' characters.
+pub fn encode(bytes: [u8]) -> str {
+    let n: u64 = bytes.len()
+    let zeros: u64 = 0u64
+    for i in 0..n {
+        if bytes[i] != 0u8 {
+            break
+        }
+        zeros = zeros + 1u64
+    }
+    // log(256) / log(58) < 1.38, so 138 digits per 100 bytes always fits.
+    let cap: u64 = n * 138u64 / 100u64 + 1u64
+    let buf: Vec<u8> = Vec.filled<u8>(cap, 0u8)
+    let d: [u8] = buf.items.slice_mut(0u64, cap)
+    let length: u64 = 0u64
+    for i in zeros..n {
+        let carry: u64 = bytes[i].to_u64()
+        for j in 0..length {
+            let acc: u64 = d[j].to_u64() * 256u64 + carry
+            d[j] = (acc % 58u64).to_u8()
+            carry = acc / 58u64
+        }
+        for _k in 0..cap {
+            if carry == 0u64 {
+                break
+            }
+            d[length] = (carry % 58u64).to_u8()
+            length = length + 1u64
+            carry = carry / 58u64
+        }
+    }
+    let out: str = ""
+    for _i in 0..zeros {
+        out.push_byte(49u8)
+    }
+    for j in 0..length {
+        out.push_byte(LETTERS.byte(d[length - 1u64 - j].to_u64()))
+    }
+    out
+}
+
+/// Decode a Base58 string. Leading '1' characters become leading zero bytes.
+pub fn decode(s: str) -> Vec<u8> fails { Error } {
+    let n: u64 = s.len
+    let zeros: u64 = 0u64
+    for i in 0..n {
+        if s.byte(i) != 49u8 {
+            break
+        }
+        zeros = zeros + 1u64
+    }
+    // log(58) / log(256) < 0.733, so 733 bytes per 1000 characters always fits.
+    let cap: u64 = n * 733u64 / 1000u64 + 1u64
+    let buf: Vec<u8> = Vec.filled<u8>(cap, 0u8)
+    let b: [u8] = buf.items.slice_mut(0u64, cap)
+    let length: u64 = 0u64
+    for i in zeros..n {
+        let carry: u64 = digit_value(s.byte(i), i)?
+        for j in 0..length {
+            let acc: u64 = b[j].to_u64() * 58u64 + carry
+            b[j] = (acc & 0xFFu64).to_u8()
+            carry = acc >> 8u64
+        }
+        for _k in 0..cap {
+            if carry == 0u64 {
+                break
+            }
+            b[length] = (carry & 0xFFu64).to_u8()
+            length = length + 1u64
+            carry = carry >> 8u64
+        }
+    }
+    let out: Vec<u8> = []
+    for _i in 0..zeros {
+        out.push(0u8)
+    }
+    for j in 0..length {
+        out.push(b[length - 1u64 - j])
+    }
+    out
+}
+
+/// Decode a Base58 string that must hold exactly 32 bytes (a Solana public key,
+/// blockhash or mint address).
+pub fn decode_32(s: str) -> [u8; 32] fails { Error } {
+    let bytes: Vec<u8> = decode(s)?
+    if bytes.len() != 32u64 {
+        fail Error.BadLength { len: bytes.len() }
+    }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 {
+        out[i] = bytes[i]
+    }
+    out
+}
+
+/// Decode a Base58 string that must hold exactly 64 bytes (an Ed25519 signature
+/// or a Solana keypair file's raw bytes).
+pub fn decode_64(s: str) -> [u8; 64] fails { Error } {
+    let bytes: Vec<u8> = decode(s)?
+    if bytes.len() != 64u64 {
+        fail Error.BadLength { len: bytes.len() }
+    }
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..64u64 {
+        out[i] = bytes[i]
+    }
+    out
+}

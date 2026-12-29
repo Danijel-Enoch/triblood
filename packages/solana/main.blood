@@ -1,0 +1,38 @@
+namespace triblood.solana
+
+// Live demo: derive an address from a seed, then read mainnet state.
+pub fn main() needs { std.sys.Stdio } fails {
+    std.sys.IoError,
+    http.ClientError,
+    http.InvalidHeader,
+    RpcError,
+    std.json.Bad,
+    std.Malformed,
+    std.Overflow,
+    crypto.Error,
+} {
+    // Seed 1 is 31 zero bytes followed by 1.
+    let seed: [u8; 32] = [0u8; 32]
+    seed[31] = 1u8
+    provide { crypto.Unaudited } {
+        let address: str = address_from_seed(seed)?
+        std.sys.Stdio.write_out("address: ${address}\n")?
+    }
+
+    let url: str = "https://solana-rpc.publicnode.com"
+    provide { http.Client.Host } {
+        let slot: u64 = get_slot(url)?
+        std.sys.Stdio.write_out("slot: ${slot}\n")?
+
+        let latest: Blockhash = get_latest_blockhash(url)?
+        std.sys.Stdio.write_out("latest blockhash: ${latest.blockhash}\n")?
+
+        let clock: str = "SysvarC1ock11111111111111111111111111111111"
+        let lamports: u64 = get_balance(url, clock)?
+        std.sys.Stdio.write_out("clock sysvar: ${lamports} lamports\n")?
+
+        // Indexed reads need an endpoint that serves them.
+        let supply: TokenAmount = get_token_supply("https://api.mainnet-beta.solana.com", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")?
+        std.sys.Stdio.write_out("USDC supply: ${supply.ui_amount_string} (decimals=${supply.decimals})\n")?
+    }
+}

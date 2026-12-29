@@ -1,0 +1,74 @@
+/// SPL Token reads. Mint and token-account addresses are Base58.
+namespace triblood.solana
+
+/// A token quantity in base units, with the mint's decimals and the node's
+/// pre-formatted decimal string.
+pub struct TokenAmount {
+    amount: u64,
+    decimals: u8,
+    ui_amount_string: str,
+}
+
+/// The SPL Token program id.
+pub fn token_program_id() -> str {
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+}
+
+fn token_amount(value: std.json.Cursor) -> TokenAmount
+    fails { std.json.Bad, std.Malformed, std.Overflow }
+{
+    TokenAmount {
+        amount: std.text.parse_u64(value.field("amount")?.as_str()?)?,
+        decimals: value.field("decimals")?.as_u64()?.to_u8(),
+        ui_amount_string: value.str_or("uiAmountString", "")?,
+    }
+}
+
+/// Total supply of a mint.
+pub fn get_token_supply(url: str, mint: str) -> TokenAmount
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, std.Malformed, std.Overflow }
+{
+    check_address(mint)?
+    let body: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTokenSupply\",\"params\":[\"${mint}\"]}"
+    let text: str = post_json(url, body)?
+    token_amount(call_cursor(std.bytes.of_str(text))?.field("value")?)?
+}
+
+/// Balance held by one SPL token account.
+pub fn get_token_account_balance(url: str, token_account: str) -> TokenAmount
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, std.Malformed, std.Overflow }
+{
+    check_address(token_account)?
+    let body: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTokenAccountBalance\",\"params\":[\"${token_account}\"]}"
+    let text: str = post_json(url, body)?
+    token_amount(call_cursor(std.bytes.of_str(text))?.field("value")?)?
+}
+
+/// Total balance an owner holds of one mint, summed over its token accounts.
+pub fn get_token_balance_by_owner(url: str, owner: str, mint: str) -> u64
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader, RpcError, std.json.Bad, std.Malformed, std.Overflow }
+{
+    check_address(owner)?
+    check_address(mint)?
+    let body: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTokenAccountsByOwner\",\"params\":[\"${owner}\",{\"mint\":\"${mint}\"},{\"encoding\":\"jsonParsed\"}]}"
+    let text: str = post_json(url, body)?
+    let accounts: std.json.Cursor = call_cursor(std.bytes.of_str(text))?.field("value")?
+    let total: u64 = 0u64
+    for _i in 0..u64.MAX {
+        match accounts.next_elem()? {
+            .Some(entry) => {
+                let info: std.json.Cursor = entry
+                    .field("account")?
+                    .field("data")?
+                    .field("parsed")?
+                    .field("info")?
+                total = total + std.text.parse_u64(info.field("tokenAmount")?.field("amount")?.as_str()?)?
+            },
+            .None => break,
+        }
+    }
+    total
+}

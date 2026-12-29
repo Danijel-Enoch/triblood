@@ -1,106 +1,82 @@
 # Installing triblood
 
-## Option 1: Clone the repository (recommended)
+## 1. Install the Blood toolchain
 
 ```bash
-# Install Blood if not already installed
 curl -fsSL https://blood-lang.org/install.sh | sh
 export PATH="$HOME/.blood/bin:$PATH"
+```
 
-# Clone the package
+The workspace pins toolchain `0.0.26` in `workspace.blood`. If you have a
+different one installed, `blood` offers to fetch the pinned version; you can
+also install it yourself:
+
+```bash
+blood toolchain install 0.0.26
+blood toolchain list            # * marks the version you are running
+```
+
+`BLOOD_TOOLCHAIN=local` ignores the pin if you want to try another version.
+
+## 2. Get the code
+
+```bash
 git clone https://github.com/Danijel-Enoch/triblood.git
-
-# Or use Blood's package system
-blood pkg add Danijel-Enoch/triblood
+cd triblood
+blood check
+blood test
 ```
 
-## Option 2: Use Blood's package system
+`blood pkg lock` refreshes `package.lock` if you change the toolchain pin, since
+Blood's own packages lock to the matching release tag.
 
-If Blood has a package registry configured:
+## 3. Run it
 
 ```bash
-# Add the package to your project
-blood pkg add triblood
-
-# Or install from GitHub directly
-blood pkg add https://github.com/Danijel-Enoch/triblood
+blood run triblood.main          # Ethereum: derive an address, query mainnet
+blood run triblood.solana.main   # Solana: derive an address, read mainnet
 ```
 
-## Option 3: Copy the source files
+Both need network access.
 
-Manually copy the package contents:
+## Using triblood in your own package
 
-```bash
-# Create a new Blood package
-blood new my-project
-
-# Copy triblood source files into my-project/
-cp -r triblood/* my-project/
-
-# Or add as a dependency reference
-# In your package.blood, reference the dependency
-```
-
-## Using triblood in your Blood project
-
-### Import and use the types
+triblood is three workspace members. Depend on the ones you need. There is no
+central registry, so point at this repository:
 
 ```blood
-namespace myproject
-
-// Import triblood types (assuming it's on your PATH)
-type MyAddress = triblood.Address
-type MyBlockNumber = triblood.BlockNumber
-
-fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    // Initialize a wallet
-    let private_key = alloc Bytes
-    for i in 0..32 {
-        private_key.push_u8(u8(0xaa + i))
-    }
-
-    let addr = triblood.init_wallet(private_key)
-    std.sys.Stdio.write_out("Address: " ++ addr ++ "\n")
+Package {
+    name: "myproject"
+    entry: "myproject.main"
+    deps: [
+        Dep { name: "base58", source: .Git { url: "https://github.com/Danijel-Enoch/triblood.git", branch: "main", path: "packages/base58" } }
+        Dep { name: "triblood", source: .Git { url: "https://github.com/Danijel-Enoch/triblood.git", branch: "main", path: "packages/triblood" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["triblood", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["triblood", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["triblood", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["triblood", "http", "tls.io"], caps: [.Fs, .Net] }
+    ]
 }
 ```
 
-### Run checks and tests
+Then `blood pkg lock`. Anything reaching the network needs those capabilities
+granted down the chain; `base58` needs none.
+
+Or copy the member folder you want into your own workspace and list it in
+`workspace.blood`.
+
+## Working in this repository
 
 ```bash
-cd my-project
-blood check    # Type check
-blood test     # Run tests
-blood run      # Run the project
+blood check                     # every member
+blood check triblood.solana     # one member
+blood test base58
+blood lint
 ```
-
-## Development
-
-### Building from source
-
-```bash
-# Build the package
-blood build --opt
-
-# Or just run normally
-blood run
-```
-
-### Adding to your own Blood packages
-
-If you want to depend on triblood in your own Blood package:
-
-1. Ensure triblood is on your PATH
-2. Reference triblood types using the namespace prefix:
-   ```blood
-   let addr = triblood.init_wallet(key)
-   ```
-3. Or import specific functions:
-   ```blood
-   import triblood.init_wallet, triblood.keccak256
-   ```
 
 ## Requirements
 
-- Blood language runtime (v0.0.25+)
-- 8GB+ RAM recommended (models requiring more will need offloading)
-- Internet connection for HTTP RPC calls to Ethereum nodes
+- Blood toolchain 0.0.26 (Clang 16+ and LLD for builds)
+- Network access for the live tests and both demos

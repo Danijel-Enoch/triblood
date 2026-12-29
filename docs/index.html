@@ -3,61 +3,82 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>triblood — Ethereum library for Blood</title>
-<meta name="description" content="A Blood-language Ethereum library: pure-Blood secp256k1, u256 math, ABI/hex helpers, JSON-RPC provider and ERC-20 reads.">
+<title>triblood — Ethereum and Solana in Blood</title>
+<meta name="description" content="A Blood workspace for Ethereum and Solana: pure-Blood secp256k1, Ed25519 keys, Base58, ABI/RLP/hex codecs, JSON-RPC providers, ERC-20 and SPL Token reads.">
+<link rel="icon" href="logo.svg">
 <style>
   :root {
     --bg: #ffffff; --fg: #16181d; --muted: #5b6270; --line: #e3e6ec;
-    --code-bg: #f5f6f8; --accent: #b4252a;
+    --code-bg: #f5f6f8; --accent: #c81e33;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #111317; --fg: #e7e9ee; --muted: #9aa2b1; --line: #262a32;
-            --code-bg: #1a1d23; --accent: #ff6b6b; }
+    :root { --bg: #0e0e0e; --fg: #e7e9ee; --muted: #9aa2b1; --line: #262a32;
+            --code-bg: #18181b; --accent: #dc1f3a; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg);
          font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-  main { max-width: 46rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; }
-  h1 { font-size: 2.4rem; margin: 0 0 .25rem; letter-spacing: -.02em; }
+  main { max-width: 48rem; margin: 0 auto; padding: 3.5rem 1.25rem 5rem; }
+  header { text-align: center; margin-bottom: 2.5rem; }
+  header img { width: 92px; height: 92px; }
+  h1 { font-size: 2.6rem; margin: 1rem 0 .25rem; letter-spacing: -.03em; }
   h1 span { color: var(--accent); }
-  h2 { font-size: 1.25rem; margin: 2.5rem 0 .75rem; letter-spacing: -.01em; }
-  p.lead { font-size: 1.1rem; color: var(--muted); margin: 0 0 1.5rem; }
+  h2 { font-size: 1.2rem; margin: 2.75rem 0 .75rem; letter-spacing: -.01em; }
+  h3 { font-size: 1rem; margin: 1.75rem 0 .5rem; }
+  p.lead { font-size: 1.1rem; color: var(--muted); margin: 0 auto; max-width: 34rem; }
   a { color: var(--accent); }
   ul { padding-left: 1.1rem; }
-  li { margin: .3rem 0; }
+  li { margin: .35rem 0; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em;
          background: var(--code-bg); padding: .12em .35em; border-radius: 4px; }
   pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px;
         padding: 1rem; overflow-x: auto; }
   pre code { background: none; padding: 0; }
-  .links { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1.5rem 0 0; }
+  .links { display: flex; flex-wrap: wrap; gap: .6rem; justify-content: center; margin: 1.75rem 0 0; }
   .links a { border: 1px solid var(--line); border-radius: 6px; padding: .5rem .9rem;
              text-decoration: none; color: var(--fg); }
   .links a:hover { border-color: var(--accent); color: var(--accent); }
+  table { width: 100%; border-collapse: collapse; margin: .5rem 0; display: block; overflow-x: auto; }
+  th, td { text-align: left; padding: .55rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: .85rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
   .warn { border-left: 3px solid var(--accent); padding: .25rem 0 .25rem 1rem; color: var(--muted); }
-  footer { margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid var(--line);
-           color: var(--muted); font-size: .9rem; }
+  footer { margin-top: 3.5rem; padding-top: 1.25rem; border-top: 1px solid var(--line);
+           color: var(--muted); font-size: .9rem; text-align: center; }
 </style>
 </head>
 <body>
 <main>
-  <h1>tri<span>blood</span></h1>
-  <p class="lead">A Blood-language Ethereum library, inspired by <code>viem</code> and <code>ethers.js</code>. Pure-Blood secp256k1, 256-bit field arithmetic, hex/ABI helpers, a JSON-RPC provider over the native <code>http</code> package, and ERC-20 read helpers.</p>
+  <header>
+    <img src="logo.svg" alt="triblood logo: three blood drops meeting at a point">
+    <h1>tri<span>blood</span></h1>
+    <p class="lead">Ethereum and Solana in <a href="https://blood-lang.org">Blood</a>, inspired by <code>viem</code> and <code>ethers.js</code>. Pure-Blood secp256k1 and Ed25519 keys, Base58, hex/ABI/RLP codecs, and JSON-RPC providers for both chains.</p>
+    <div class="links">
+      <a href="https://github.com/Danijel-Enoch/triblood">GitHub</a>
+      <a href="https://github.com/Danijel-Enoch/triblood/blob/main/INSTALL.md">Install</a>
+      <a href="https://github.com/Danijel-Enoch/triblood/blob/main/ROADMAP.md">Ethereum roadmap</a>
+      <a href="https://github.com/Danijel-Enoch/triblood/blob/main/ROADMAP_SOLANA.md">Solana roadmap</a>
+    </div>
+  </header>
 
-  <div class="links">
-    <a href="https://github.com/Danijel-Enoch/triblood">GitHub repository</a>
-    <a href="https://github.com/Danijel-Enoch/triblood/blob/main/INSTALL.md">Install</a>
-    <a href="https://github.com/Danijel-Enoch/triblood/blob/main/ROADMAP.md">Roadmap</a>
-  </div>
-
-  <h2>What's inside</h2>
-  <ul>
-    <li><strong>crypto</strong> — <code>u256.blood</code>: 256-bit unsigned integers as four little-endian <code>u64</code> limbs, with modular add/sub/mul/pow/inv over the secp256k1 prime. <code>secp256k1.blood</code>: Jacobian point arithmetic, <code>scalar_mul</code>, <code>is_on_curve</code>, and address derivation from a private key.</li>
-    <li><strong>hex</strong> — parse and format u64, u256, byte strings and 20-byte addresses, with optional <code>0x</code> prefix and minimal quantity encoding.</li>
-    <li><strong>abi</strong> — <code>selector</code> (first four bytes of keccak-256), plus encoders and decoders for u64, u256, address and string.</li>
-    <li><strong>provider</strong> — JSON-RPC 2.0 over the native <code>http</code> package: generic <code>request</code> plus <code>block_number</code>, <code>chain_id</code>, <code>gas_price</code>, <code>get_balance</code>, <code>get_transaction_count</code> and <code>call</code>.</li>
-    <li><strong>contracts</strong> — ERC-20 reads: <code>symbol</code>, <code>name</code>, <code>decimals</code>, <code>total_supply</code>, <code>balance_of</code>.</li>
-  </ul>
+  <h2>Three packages, one workspace</h2>
+  <table>
+    <tr><th>Package</th><th>Namespace</th><th>What it holds</th></tr>
+    <tr>
+      <td><code>packages/triblood</code></td>
+      <td><code>triblood.*</code></td>
+      <td>Ethereum: secp256k1, u256, hex, ABI, RLP, EIP-155 signing, JSON-RPC provider, ERC-20 reads</td>
+    </tr>
+    <tr>
+      <td><code>packages/solana</code></td>
+      <td><code>triblood.solana</code></td>
+      <td>Solana: Ed25519 keys and signatures, JSON-RPC reads, SPL Token reads</td>
+    </tr>
+    <tr>
+      <td><code>packages/base58</code></td>
+      <td><code>base58</code></td>
+      <td>Bitcoin-alphabet Base58. No capabilities, no dependencies</td>
+    </tr>
+  </table>
 
   <h2>Install</h2>
 <pre><code>curl -fsSL https://blood-lang.org/install.sh | sh
@@ -67,20 +88,41 @@ git clone https://github.com/Danijel-Enoch/triblood.git
 cd triblood</code></pre>
 
   <h2>Use</h2>
-<pre><code>blood check   # type check the package
-blood test    # unit tests + live mainnet tests
-blood run     # run the demo in main.blood</code></pre>
+<pre><code>blood check                      # type check every member
+blood test                       # unit tests + live mainnet tests
+blood lint                       # style and effect lints
+blood run triblood.main          # Ethereum demo
+blood run triblood.solana.main   # Solana demo</code></pre>
 
+  <h3>Ethereum</h3>
 <pre><code>let key: [u8; 32] = [0u8; 32]
 key[31] = 1u8
 let addr: [u8; 20] = triblood.crypto.address_from_private(key)?
-std.sys.Stdio.write_out("address: ${triblood.rpc.to_hex_prefixed(addr)}\n")?</code></pre>
+
+provide { http.Client.Host } {
+    let sym: str = triblood.contracts.symbol(url, usdc)?
+    let dec: u8 = triblood.contracts.decimals(url, usdc)?
+}</code></pre>
+
+  <h3>Solana</h3>
+<pre><code>provide { crypto.Unaudited } {
+    let address: str = triblood.solana.address_from_seed(seed)?
+    let signature: str = triblood.solana.sign_message(seed, message)?
+
+    provide { http.Client.Host } {
+        let lamports: u64 = triblood.solana.get_balance(url, address)?
+        let latest: Blockhash = triblood.solana.get_latest_blockhash(url)?
+        let supply: TokenAmount = triblood.solana.get_token_supply(url, mint)?
+    }
+}</code></pre>
+
+  <p>Every caller-supplied Solana address is decoded as a 32-byte Base58 key before it reaches the request body, so it cannot break out of its JSON string. Secret seeds stay in a linear <code>SecretKey</code> and are wiped on every path out.</p>
 
   <h2>Before you depend on it</h2>
-  <p class="warn">The pure-Blood u256 and secp256k1 code is not constant-time and has not been audited — don't use it for production key handling. Live tests and the demo hit <code>https://ethereum-rpc.publicnode.com</code>, a rate-limited public endpoint with no availability guarantee.</p>
+  <p class="warn">Ethereum writes stop at a signed transaction: nothing broadcasts one yet. Solana is read-only — keys, signatures and reads work, transaction building does not exist. The pure-Blood u256 and secp256k1 code is not constant-time, and Blood's own cryptography (including the Ed25519 backend) is early pre-alpha and unaudited. Don't use any of it for production key handling. The demos and live tests hit rate-limited public endpoints.</p>
 
   <footer>
-    MIT licensed. Built with the Blood toolchain v0.0.25.
+    MIT licensed. Built with the Blood toolchain 0.0.26.
   </footer>
 </main>
 </body>

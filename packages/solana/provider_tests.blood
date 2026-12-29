@@ -1,0 +1,83 @@
+namespace triblood.solana
+
+test "valid_method accepts RPC names and rejects injection" {
+    assert valid_method("getBalance")
+    assert valid_method("getTokenAccountsByOwner")
+    assert !valid_method("")
+    assert !valid_method("getBalance\"inject")
+    assert !valid_method("get balance")
+}
+
+test "check_address accepts a 32-byte key and rejects anything else" {
+    check_address("11111111111111111111111111111111")?
+    check_address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")?
+    let short: u64 = try {
+        check_address("2g")?
+        0
+    } catch {
+        RpcError { .. } => 1,
+    }
+    assert short == 1
+    let quoted: u64 = try {
+        check_address("\",\"evil\":\"")?
+        0
+    } catch {
+        RpcError { .. } => 1,
+    }
+    assert quoted == 1
+}
+
+test "call_cursor reads a context-wrapped value" {
+    let body: Vec<u8> = std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"context\":{\"slot\":9},\"value\":4242}}")
+    assert call_cursor(body)?.field("value")?.as_u64()? == 4242u64
+}
+
+test "call_cursor surfaces the RPC error message" {
+    let body: Vec<u8> = std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"Invalid param\"}}")
+    let failed: u64 = try {
+        let _ = call_cursor(body)?
+        0
+    } catch {
+        RpcError { message: msg } => {
+            assert msg == "Invalid param"
+            1
+        },
+        _ => ?,
+    }
+    assert failed == 1
+}
+
+test "call_cursor falls back to the error code and rejects a missing result" {
+    let coded: Vec<u8> = std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"\"}}")
+    let m1: u64 = try {
+        let _ = call_cursor(coded)?
+        0
+    } catch {
+        RpcError { message: msg } => {
+            assert msg == "RPC error code -32000"
+            1
+        },
+        _ => ?,
+    }
+    assert m1 == 1
+
+    let empty: Vec<u8> = std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":1}")
+    let m2: u64 = try {
+        let _ = call_cursor(empty)?
+        0
+    } catch {
+        RpcError { .. } => 1,
+        _ => ?,
+    }
+    assert m2 == 1
+
+    let junk: Vec<u8> = std.bytes.of_str("not json")
+    let m3: u64 = try {
+        let _ = call_cursor(junk)?
+        0
+    } catch {
+        std.json.Bad { .. } => 1,
+        _ => ?,
+    }
+    assert m3 == 1
+}

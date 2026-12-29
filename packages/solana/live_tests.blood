@@ -1,0 +1,87 @@
+namespace triblood.solana
+
+fn live_url() -> str {
+    "https://solana-rpc.publicnode.com"
+}
+
+/// Token and other indexed reads need an endpoint that serves them.
+fn live_token_url() -> str {
+    "https://api.mainnet-beta.solana.com"
+}
+
+fn usdc_mint() -> str {
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+}
+
+fn clock_sysvar() -> str {
+    "SysvarC1ock11111111111111111111111111111111"
+}
+
+test "live mainnet slot, block height and version" {
+    provide { http.Client.Host } {
+        let url: str = live_url()
+        let slot: u64 = get_slot(url)?
+        assert slot > 300_000_000u64
+        let height: u64 = get_block_height(url)?
+        assert height > 200_000_000u64
+        assert height <= slot
+        assert get_version(url)?.len > 0u64
+    }
+}
+
+test "live clock sysvar holds lamports and is owned by the sysvar program" {
+    provide { http.Client.Host } {
+        let url: str = live_url()
+        assert get_balance(url, clock_sysvar())? > 0u64
+        match get_account_info(url, clock_sysvar())? {
+            .Some(info) => {
+                assert info.lamports > 0u64
+                assert info.owner == "Sysvar1111111111111111111111111111111111111"
+                assert !info.executable
+                assert info.data.len > 0u64
+            },
+            .None => assert false,
+        }
+    }
+}
+
+test "live latest blockhash is a 32-byte Base58 hash" {
+    provide { http.Client.Host } {
+        let latest: Blockhash = get_latest_blockhash(live_url())?
+        let raw: [u8; 32] = base58.decode_32(latest.blockhash)?
+        assert base58.encode(raw) == latest.blockhash
+        assert latest.last_valid_block_height > 0u64
+    }
+}
+
+test "live rent exemption grows with account size" {
+    provide { http.Client.Host } {
+        let url: str = live_url()
+        let empty: u64 = get_minimum_balance_for_rent_exemption(url, 0u64)?
+        let mint: u64 = get_minimum_balance_for_rent_exemption(url, 82u64)?
+        assert empty > 0u64
+        assert mint > empty
+    }
+}
+
+test "live USDC supply has six decimals" {
+    provide { http.Client.Host } {
+        let supply: TokenAmount = get_token_supply(live_token_url(), usdc_mint())?
+        assert supply.decimals == 6u8
+        assert supply.amount > 0u64
+        assert supply.ui_amount_string.len > 0u64
+    }
+}
+
+test "live unknown RPC method surfaces RpcError" {
+    provide { http.Client.Host } {
+        let failed: u64 = try {
+            let _ = request(live_url(), "getDefinitelyNotAMethod", "[]")?
+            0
+        } catch {
+            RpcError { .. } => 1,
+            _ => ?,
+        }
+        assert failed == 1
+    }
+}

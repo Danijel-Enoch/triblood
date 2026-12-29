@@ -1,0 +1,79 @@
+namespace base58
+
+fn bytes_of(s: str) -> Vec<u8> {
+    std.bytes.of_str(s)
+}
+
+test "encode matches reference vectors" {
+    assert encode(bytes_of("")) == ""
+    assert encode(bytes_of("a")) == "2g"
+    assert encode(bytes_of("hello world")) == "StV1DL6CwTryKyV"
+    assert encode([0u8]) == "1"
+    assert encode([0u8, 97u8]) == "12g"
+    assert encode([0xFFu8]) == "5Q"
+    assert encode([0xFFu8, 0xFFu8]) == "LUv"
+    assert encode([0u8; 32]) == "11111111111111111111111111111111"
+}
+
+test "decode inverts encode" {
+    assert decode("")?.len() == 0u64
+    assert decode("1")? == [0u8]
+    assert decode("12g")? == [0u8, 97u8]
+    assert decode("LUv")? == [0xFFu8, 0xFFu8]
+    let hello: Vec<u8> = decode("StV1DL6CwTryKyV")?
+    assert std.text.from_utf8(hello)? == "hello world"
+}
+
+test "decode rejects characters outside the alphabet" {
+    let failed: u64 = try {
+        let _ = decode("0OIl")?
+        0
+    } catch {
+        Error.BadChar { at: at } => {
+            assert at == 0u64
+            1
+        },
+        _ => ?,
+    }
+    assert failed == 1
+}
+
+test "decode_32 accepts Solana program ids and rejects wrong lengths" {
+    let token: [u8; 32] = decode_32("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")?
+    assert token[0] == 6u8
+    assert token[1] == 221u8
+    assert token[31] == 169u8
+    assert encode(token) == "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+
+    let system: [u8; 32] = decode_32("11111111111111111111111111111111")?
+    for i in 0..32u64 {
+        assert system[i] == 0u8
+    }
+
+    let failed: u64 = try {
+        let _ = decode_32("2g")?
+        0
+    } catch {
+        Error.BadLength { len: len } => {
+            assert len == 1u64
+            1
+        },
+        _ => ?,
+    }
+    assert failed == 1
+}
+
+test "round trip holds for every byte length up to 64" {
+    for n in 0..65u64 {
+        let raw: Vec<u8> = []
+        for i in 0..n {
+            raw.push(((i * 37u64 + 11u64) & 0xFFu64).to_u8())
+        }
+        let text: str = encode(raw)
+        let back: Vec<u8> = decode(text)?
+        assert back.len() == n
+        for i in 0..n {
+            assert back[i] == raw[i]
+        }
+    }
+}
